@@ -243,7 +243,7 @@ export interface BackupSummary {
   clips: number;
   /** what features that keep their own data put in, such as the Newsroom's shows */
   extras: ExtraCount[];
-  /** files a project uses that were not on the phone any more */
+  /** project media plus gathered extra files that were unavailable */
   missing: number;
   /** size of the whole backup, in bytes */
   bytes: number;
@@ -279,7 +279,7 @@ interface Gathered {
   mediaIds: string[];
   clipIds: string[];
   extras: (ExtraGathered & { extra: BackupExtra })[];
-  /** files a project uses that were not on the phone any more */
+  /** project media that were unavailable while gathering */
   missing: number;
   /** what the files add up to, in bytes */
   bytes: number;
@@ -334,6 +334,7 @@ export interface BackupEstimate {
   clips: number;
   /** what features that keep their own data would put in, such as the Newsroom's shows */
   extras: ExtraCount[];
+  /** project media that were not on the phone any more */
   missing: number;
   /** size of the files; the projects and settings add a little on top */
   bytes: number;
@@ -415,7 +416,11 @@ export async function writeBackup(store: BackupStore, sink: BackupSink, opts: Ba
     for (const { id } of g.files) {
       check();
       const blob = await g.extra.file(id);
-      if (blob) files[id] = await append(blob, `Copying ${g.extra.label}…`);
+      if (!blob) {
+        missing++;
+        continue;
+      }
+      files[id] = await append(blob, `Copying ${g.extra.label}…`);
     }
     extras[g.extra.id] = { data: g.data, counts: g.counts, files };
   }

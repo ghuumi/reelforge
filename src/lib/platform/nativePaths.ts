@@ -37,3 +37,10 @@ export const NATIVE_LIBRARY_ALIAS_MANIFEST = `${NATIVE_LIBRARY_ALIAS_DIRECTORY}/
 export const NATIVE_LIBRARY_ALIAS_HEADS = `${NATIVE_LIBRARY_ALIAS_DIRECTORY}/heads`;
 export const NATIVE_LIBRARY_ALIAS_CHUNKS = `${NATIVE_LIBRARY_ALIAS_DIRECTORY}/chunks`;
 export const NATIVE_LIBRARY_ALIAS_CHUNK_PREFIX = `${NATIVE_LIBRARY_ALIAS_CHUNKS}/`;
+
+/** Automatic archives live below the installed edition's package-owned Documents directory. */
+export function nativeBackupDirectoryForMode(mode: string): string {
+  return `${NATIVE_STORAGE_ROOT}/Backups/${nativeRecoveryPackage(mode)}`;
+}
+
+export const NATIVE_BACKUP_DIRECTORY = nativeBackupDirectoryForMode(import.meta.env.MODE);

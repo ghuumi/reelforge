@@ -109,3 +109,25 @@
   border-radius: calc(14px * var(--rs));
   border: 1px solid var(--line);
 }
+
+.auto-backup-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: calc(14px * var(--rs));
+  background: var(--raised);
+}
+
+.auto-backup-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 420px) {
+  .auto-backup-fields {
+    grid-template-columns: 1fr;
+  }
+}

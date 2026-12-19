@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   NATIVE_LIBRARY_DIRECTORY,
   NATIVE_LIBRARY_FILE,
@@ -16,11 +16,13 @@ import {
   nativeReadRange,
   nativeReadText,
   nativeReplaceText,
+  nativeSaveAtomic,
   nativeSavedFileExists,
   nativeShare,
   nativeWriteFile,
   requestNativeDocumentsPermission,
 } from './native';
+import { NATIVE_BACKUP_DIRECTORY } from './nativePaths';
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
@@ -35,6 +37,7 @@ const fake = vi.hoisted(() => ({
   indexedPaths: [] as string[],
   listFails: false,
   deleteFails: false,
+  renameFails: false,
   permission: 'granted' as 'granted' | 'prompt' | 'denied',
   permissionRequestResult: 'granted' as 'granted' | 'prompt' | 'denied',
   permissionRequests: 0,
@@ -46,6 +49,8 @@ const fake = vi.hoisted(() => ({
   limitedReply: null as null | { status: number; headers: Record<string, string>; url: string; data: string; tooLarge: boolean },
   reply: null as null | { status: number; headers: Record<string, string>; data: unknown },
   indexGate: null as null | Promise<void>,
+  indexFailurePath: null as string | null,
+  unreadablePath: null as string | null,
 }));
 
 vi.mock('@capacitor/core', async (importOriginal) => ({
@@ -60,6 +65,7 @@ vi.mock('@capacitor/core', async (importOriginal) => ({
       fake.log.push(`index ${path}`);
       fake.indexedPaths.push(path);
       if (fake.indexGate) await fake.indexGate;
+      if (fake.indexFailurePath === path) throw new Error('Could not index');
     },
     readRange: async (options: { path: string; offset: number; length: number }) => {
       fake.longRanges.push(options);
@@ -111,6 +117,7 @@ vi.mock('@capacitor/filesystem', () => ({
       return { type: 'file', size, mtime: 0, uri: `file:///documents/${path}` };
     },
     readFile: async ({ path, offset = 0, length = -1 }: { path: string; offset?: number; length?: number }) => {
+      if (fake.unreadablePath === path) throw new Error('Permission denied');
       if (!fake.saved.includes(path)) throw new Error('File does not exist');
       const bytes = Uint8Array.from(atob(fake.contents[path] ?? ''), (char) => char.charCodeAt(0));
       const end = length > 0 ? Math.min(bytes.byteLength, offset + length) : bytes.byteLength;
@@ -120,6 +127,7 @@ vi.mock('@capacitor/filesystem', () => ({
     },
     rename: async ({ from, to }: { from: string; to: string }) => {
       fake.log.push(`rename ${from} ${to}`);
+      if (fake.renameFails) throw new Error('Could not rename');
       if (!fake.saved.includes(from)) throw new Error('File does not exist');
       fake.saved = fake.saved.filter((item) => item !== from && item !== to);
       fake.saved.push(to);
@@ -133,6 +141,87 @@ vi.mock('@capacitor/filesystem', () => ({
 vi.mock('@capacitor/share', () => ({
   Share: { share: async ({ files }: { files: string[] }) => void fake.log.push(`share ${files[0]}`) },
 }));
+
+describe('publishing an automatic backup', () => {
+  const name = `${NATIVE_BACKUP_DIRECTORY.slice('ReelForge/'.length)}/ReelForge-automatic-backup-2026-12-18-2305-0123456789abcdef0123456789abcdef.rfbackup`;
+  const path = `ReelForge/${name}`;
+  const temp = `${path}.writing`;
+
+  beforeEach(() => {
+    fake.log.length = 0;
+    fake.saved = [];
+    fake.contents = {};
+    fake.indexGate = null;
+    fake.indexFailurePath = null;
+    fake.unreadablePath = null;
+    fake.deleteFails = false;
+    fake.renameFails = false;
+  });
+  afterEach(() => {
+    fake.renameFails = false;
+    fake.indexFailurePath = null;
+    fake.unreadablePath = null;
+  });
+
+  it('indexes the temporary file before publishing the complete archive', async () => {
+    let finish!: () => void;
+    fake.indexGate = new Promise<void>((resolve) => { finish = resolve; });
+    const saving = nativeSaveAtomic(new Blob(['backup']), name);
+    await vi.waitFor(() => expect(fake.log).toContain(`index ${temp}`));
+    expect(fake.saved).toContain(temp);
+    expect(fake.saved).not.toContain(path);
+    finish();
+    await expect(saving).resolves.toBe(`Documents/${path}`);
+    expect(fake.log.indexOf(`index ${temp}`)).toBeLessThan(fake.log.indexOf(`rename ${temp} ${path}`));
+    expect(fake.saved).toContain(path);
+    expect(fake.saved).not.toContain(temp);
+    expect(atob(fake.contents[path]!)).toBe('backup');
+    expect(fake.log).toContain(`index ${path}`);
+  });
+
+  it('does not publish an aborted write', async () => {
+    const controller = new AbortController();
+    const blob = new Blob([new Uint8Array(3 * 1024 * 1024 + 1)]);
+    await expect(nativeSaveAtomic(blob, name, {
+      signal: controller.signal,
+      onProgress: () => controller.abort(),
+    })).rejects.toMatchObject({ name: 'AbortError' });
+    expect(fake.saved).not.toContain(path);
+    expect(fake.saved).not.toContain(temp);
+    expect(fake.log).not.toContain(`rename ${temp} ${path}`);
+  });
+
+  it('cleans up the temporary file when publication fails', async () => {
+    fake.renameFails = true;
+    await expect(nativeSaveAtomic(new Blob(['backup']), name)).rejects.toThrow('Could not rename');
+    expect(fake.saved).not.toContain(path);
+    expect(fake.saved).not.toContain(temp);
+  });
+
+  it('leaves an existing complete archive untouched when publication fails', async () => {
+    fake.saved = [path];
+    fake.contents[path] = btoa('previous');
+    fake.renameFails = true;
+
+    await expect(nativeSaveAtomic(new Blob(['replacement']), name)).rejects.toThrow('Could not rename');
+    expect(fake.saved).toContain(path);
+    expect(fake.saved).not.toContain(temp);
+    expect(atob(fake.contents[path]!)).toBe('previous');
+  });
+
+  it('accepts a failed final index only when the published file is readable and complete', async () => {
+    fake.indexFailurePath = path;
+    await expect(nativeSaveAtomic(new Blob(['backup']), name)).resolves.toBe(`Documents/${path}`);
+    expect(fake.saved).toContain(path);
+  });
+
+  it('reports final indexing failure if the published file cannot be read', async () => {
+    fake.indexFailurePath = path;
+    fake.unreadablePath = path;
+    await expect(nativeSaveAtomic(new Blob(['backup']), name)).rejects.toThrow('Could not index');
+    expect(fake.saved).toContain(path);
+  });
+});
 
 describe('sharing a file from the Android app', () => {
   const file = () => new File(['backup'], 'new.rfbackup');

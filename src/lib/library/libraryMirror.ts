@@ -90,8 +90,34 @@ export interface LibrarySyncOptions {
   onProgress?: (progress: LibrarySyncProgress) => void;
 }
 
+export type LibraryMirrorPublication = 'not-attempted' | 'not-needed' | 'unchanged' | 'published' | 'failed';
+
+export class LibraryMirrorPublicationError extends Error {
+  readonly mirrored: boolean;
+  readonly warning: string;
+
+  constructor(
+    cause: unknown,
+    readonly recoveryComplete: boolean,
+    readonly mirrorPublication: 'published' | 'failed',
+    readonly restored: number,
+    readonly records: number,
+  ) {
+    const warning = friendlyError(cause);
+    super(warning);
+    this.name = 'LibraryMirrorPublicationError';
+    this.warning = warning;
+    this.mirrored = mirrorPublication === 'published';
+  }
+}
+
 export interface LibrarySyncResult {
+  /** True when recovery passed the permission, completeness, and restore-failure guards. */
+  recoveryComplete: boolean;
+  /** The outcome of publishing this local view, independent of recovery completion. */
+  mirrorPublication: LibraryMirrorPublication;
   restored: number;
+  /** True only when this sync wrote a new mirror snapshot. */
   mirrored: boolean;
   records: number;
   permissionRequired?: boolean;
@@ -328,6 +354,9 @@ async function readRecoveryManifests(options: LibrarySyncOptions): Promise<Recov
   let read = current ?? EMPTY_READ;
   if (alias) read = withAlias(read, alias);
   if (legacy) read = withAlias(read, legacy);
+  if (!current && !legacy && alias && alias.complete === false) {
+    read = { ...read, complete: false };
+  }
   return aliasWarning ? { ...read, aliasWarning } : read;
 }
 
@@ -1018,10 +1047,19 @@ async function cleanupOldChunks(records: LibrarySnapshotRecord[], keepUnused: bo
   );
 }
 
-async function sync(options: LibrarySyncOptions, passes = 0): Promise<LibrarySyncResult> {
-  if (!isNative()) return { restored: 0, mirrored: false, records: 0 };
+async function sync(options: LibrarySyncOptions, passes = 0, previousIncomplete = false): Promise<LibrarySyncResult> {
+  if (!isNative()) {
+    return { recoveryComplete: true, mirrorPublication: 'not-needed', restored: 0, mirrored: false, records: 0 };
+  }
   if ((await nativeDocumentsPermission()) !== 'granted') {
-    return { restored: 0, mirrored: false, records: 0, permissionRequired: true };
+    return {
+      recoveryComplete: false,
+      mirrorPublication: 'not-attempted',
+      restored: 0,
+      mirrored: false,
+      records: 0,
+      permissionRequired: true,
+    };
   }
   let recoveryRead: Awaited<ReturnType<typeof readRecoveryManifests>>;
   try {
@@ -1029,7 +1067,15 @@ async function sync(options: LibrarySyncOptions, passes = 0): Promise<LibrarySyn
   } catch (error) {
     if (isAbortError(error)) throw error;
     if (isDocumentsPermissionError(error)) {
-      return { restored: 0, mirrored: false, records: 0, permissionRequired: true, warning: friendlyError(error) };
+      return {
+        recoveryComplete: false,
+        mirrorPublication: 'not-attempted',
+        restored: 0,
+        mirrored: false,
+        records: 0,
+        permissionRequired: true,
+        warning: friendlyError(error),
+      };
     }
     throw error;
   }
@@ -1046,6 +1092,7 @@ async function sync(options: LibrarySyncOptions, passes = 0): Promise<LibrarySyn
   let denied = recoveryRead?.denied;
   const deniedPaths = new Set(recoveryRead?.deniedPaths ?? []);
   let importedLegacyFile: string | null = null;
+  let migrationFailed = false;
   let migrationFailure: unknown = null;
   if (!incomplete) {
     try {
@@ -1062,11 +1109,14 @@ async function sync(options: LibrarySyncOptions, passes = 0): Promise<LibrarySyn
           importedLegacyFile = signature;
         } else if (legacy) {
           throw new Error('The previous recovery file changed during migration.');
+        } else {
+          migrationFailed = true;
         }
       }
     } catch (error) {
       // An older build's single-file copy that Android denies this app is left where it is, like other denied files.
       if (isAbortError(error)) throw error;
+      migrationFailed = true;
       if (isDocumentsPermissionError(error)) {
         denied ??= error;
         deniedPaths.add(NATIVE_LIBRARY_LEGACY_FILE);
@@ -1116,6 +1166,8 @@ async function sync(options: LibrarySyncOptions, passes = 0): Promise<LibrarySyn
     const refused = hasActiveRecords ? recoveryRead?.failure ?? denied : denied ?? recoveryRead?.failure;
     if (!hasActiveRecords && isDocumentsPermissionError(refused)) {
       return {
+        recoveryComplete: false,
+        mirrorPublication: 'not-attempted',
         restored,
         mirrored: false,
         records,
@@ -1125,18 +1177,26 @@ async function sync(options: LibrarySyncOptions, passes = 0): Promise<LibrarySyn
       };
     }
     return {
+      recoveryComplete: false,
+      mirrorPublication: 'not-attempted',
       restored,
       mirrored: false,
       records,
       ...skippedResult,
-      warning: recoveryRead?.failure ? friendlyError(recoveryRead.failure) : 'Some recovery manifests could not be read.',
+      warning: recoveryRead?.failure
+        ? friendlyError(recoveryRead.failure)
+        : recoveryRead?.aliasWarning
+          ? friendlyError(recoveryRead.aliasWarning)
+          : 'Some recovery manifests could not be read.',
     };
   }
 
+  let recoveryComplete = !previousIncomplete && !incomplete && !recoveryRead?.failure &&
+    !recoveryRead?.aliasWarning && !denied && deniedPaths.size === 0 && !migrationFailed && skipped === 0;
   const revision = libraryRevision();
   const records = (await listLocalLibraryRecords()).sort((a, b) => recordKey(a).localeCompare(recordKey(b)));
   const token = recovery?.token ?? '';
-  if (passes < 2 && libraryRevision() !== revision) return sync(options, passes + 1);
+  if (passes < 2 && libraryRevision() !== revision) return sync(options, passes + 1, !recoveryComplete);
   // Problems with older read-only sources are reported without stopping the current copy from updating.
   const fallbackProblem = migrationFailure ?? recoveryRead?.aliasWarning;
   const aliasWarning = fallbackProblem ? { warning: friendlyError(fallbackProblem) } : {};
@@ -1153,35 +1213,66 @@ async function sync(options: LibrarySyncOptions, passes = 0): Promise<LibrarySyn
   );
   // An unreadable legacy source may be the only copy; don't publish an empty current snapshot in its place.
   if (legacyRecoveryDenied && !hasActiveRecords) {
-    return { restored, mirrored: false, records: records.length, ...aliasWarning, ...skippedResult, ...deniedResult };
+    return { recoveryComplete, mirrorPublication: 'not-attempted', restored, mirrored: false, records: records.length, ...aliasWarning, ...skippedResult, ...deniedResult };
   }
   const unchanged =
     !importedLegacyFile && stored(IMPORTED_SNAPSHOT_KEY) === token && stored(MIRRORED_REVISION_KEY) === (revision ?? 'untracked') && token !== '';
   if (records.length > 0 && unchanged) {
-    return { restored, mirrored: false, records: records.length, ...aliasWarning, ...skippedResult, ...deniedResult };
+    return { recoveryComplete, mirrorPublication: 'unchanged', restored, mirrored: false, records: records.length, ...aliasWarning, ...skippedResult, ...deniedResult };
   }
-  if (records.length === 0 && recovery === null) return { restored, mirrored: false, records: 0, ...deniedResult };
+  if (records.length === 0 && recovery === null) return { recoveryComplete, mirrorPublication: 'not-needed', restored, mirrored: false, records: 0, ...deniedResult };
 
   let published: Awaited<ReturnType<typeof publishSnapshot>>;
   try {
     // Unrestored records are carried into the new copy, so they neither stop it updating nor lose their chunks.
     published = await publishSnapshot(records, recovery?.records ?? [], options, unrestored, deniedPaths);
   } catch (error) {
-    if (isAbortError(error) || (restored === 0 && skipped === 0)) throw error;
+    if (isAbortError(error)) throw error;
+    if (restored === 0) {
+      if (recoveryComplete) throw new LibraryMirrorPublicationError(error, true, 'failed', restored, records.length);
+      if (skipped === 0) throw error;
+    }
     console.error('Could not refresh the recovery copy after restoring from it.', error);
-    return { restored, mirrored: false, records: records.length, ...(skipped > 0 ? { skipped } : {}), warning: friendlyError(error) };
+    return {
+      recoveryComplete,
+      mirrorPublication: 'failed',
+      restored,
+      mirrored: false,
+      records: records.length,
+      ...(skipped > 0 ? { skipped } : {}),
+      warning: friendlyError(error),
+    };
   }
   remember(MIRRORED_REVISION_KEY, revision ?? 'untracked');
   if (importedLegacyFile) rememberImportedLegacyFile(importedLegacyFile);
-  const latest = await readRecoveryManifests(options);
-  if (latest?.complete !== false) {
-    remember(IMPORTED_SNAPSHOT_KEY, latest?.token ?? `${published.manifest.writer}:${published.manifest.recordsHash}`);
-    if (latest) {
-      await cleanupOldChunks(latest.records, holdCleanupFor([...deniedPaths, ...(latest.deniedPaths ?? [])]));
+  let latest: Awaited<ReturnType<typeof readRecoveryManifests>>;
+  try {
+    latest = await readRecoveryManifests(options);
+    if (latest?.complete === false || latest?.failure || latest?.aliasWarning || latest?.denied || latest?.deniedPaths?.length) {
+      recoveryComplete = false;
     }
+    if (latest?.complete !== false) {
+      remember(IMPORTED_SNAPSHOT_KEY, latest?.token ?? `${published.manifest.writer}:${published.manifest.recordsHash}`);
+      if (latest) {
+        await cleanupOldChunks(latest.records, holdCleanupFor([...deniedPaths, ...(latest.deniedPaths ?? [])]));
+      }
+    }
+  } catch (error) {
+    if (isAbortError(error)) throw error;
+    if (recoveryComplete) throw new LibraryMirrorPublicationError(error, true, 'published', restored, records.length);
+    throw error;
   }
-  if (passes < 2 && libraryRevision() !== revision) return sync(options, passes + 1);
-  return { restored, mirrored: true, records: records.length, ...aliasWarning, ...skippedResult, ...deniedResult };
+  if (passes < 2 && libraryRevision() !== revision) return sync(options, passes + 1, !recoveryComplete);
+  return {
+    recoveryComplete,
+    mirrorPublication: 'published',
+    restored,
+    mirrored: true,
+    records: records.length,
+    ...aliasWarning,
+    ...skippedResult,
+    ...deniedResult,
+  };
 }
 
 /** Serializes concurrent sync requests and exposes bounded progress. */

@@ -7,14 +7,14 @@ import { ChevronDown, ChevronLeft, Download, LoaderCircle, Maximize2, Minimize2,
 import { Capacitor } from '@capacitor/core';
 import { useEffect, useMemo, useState } from 'react';
 import { afterClosing, useBack } from '../../lib/navigation/back';
-import { getProject, projectMediaIds } from '../../lib/db';
+import { getProjectSnapshot, projectMediaIds } from '../../lib/db';
 import { projectDuration } from '../../lib/editor/layout';
 import { ensurePeaks, ensureThumbs, loadAssets } from '../../lib/media';
 import { depth, top } from '../../lib/navigation/overlay';
 import { goHome } from '../../lib/navigation/route';
 import { formatTime } from '../../lib/shared/util';
 import { duration, now, pause, seek, togglePlay } from '../../state/editor/runtime';
-import { flushSave, useEditor, useTime } from '../../state/editor/store';
+import { drainEditorSaveQueue, flushSave, useEditor, useTime } from '../../state/editor/store';
 import { deleteSelected, duplicateSelected, importAndInsert, splitAtPlayhead, takePendingImport } from './actions';
 import { loadPrefs } from '../shared/common';
 import { promptDialog } from '../shared/dialog';
@@ -34,16 +34,20 @@ export function Editor({ id }: { id: string }) {
   const [status, setStatus] = useState<'loading' | 'ready' | 'missing'>('loading');
   const [focus, setFocus] = useState(false);
   const [leaving, setLeaving] = useState(false);
+  const deletedProjectId = useEditor((state) => state.deletedProjectId);
+  const project = useEditor((state) => state.project);
 
   useEffect(() => {
     let alive = true;
     (async () => {
-      const p = await getProject(id);
+      await drainEditorSaveQueue();
+      const snapshot = await getProjectSnapshot(id);
       if (!alive) return;
-      if (!p) {
+      if (!snapshot) {
         setStatus('missing');
         return;
       }
+      const { project: p, version } = snapshot;
       const ids = projectMediaIds(p);
       await loadAssets(ids);
       if (!alive) return;
@@ -52,7 +56,7 @@ export function Editor({ id }: { id: string }) {
         void ensurePeaks(m);
       }
       useTime.setState({ time: 0, playing: false });
-      useEditor.getState().open(p);
+      useEditor.getState().open(p, version);
       setStatus('ready');
       const pending = takePendingImport(id);
       if (pending?.files.length) {
@@ -79,6 +83,14 @@ export function Editor({ id }: { id: string }) {
       useEditor.getState().close();
     };
   }, [id]);
+
+  useEffect(() => {
+    if (deletedProjectId === id) {
+      setLeaving(true);
+      setFocus(false);
+      void leave();
+    }
+  }, [deletedProjectId, id]);
 
   const leaveEditor = () => {
     setLeaving(true);
@@ -107,6 +119,7 @@ export function Editor({ id }: { id: string }) {
       </div>
     );
   }
+  if (!project) return null;
 
   /** Clears selection-only editor UI before entering preview-focused mode. */
   const toggleFocus = () => {

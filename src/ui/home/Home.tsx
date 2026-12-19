@@ -7,8 +7,8 @@ import { Clapperboard, Cloud, Copy, EllipsisVertical, Film, FolderInput, Pencil,
 import { useEffect, useRef, useState } from 'react';
 import { experimental } from '@experimental';
 import type { ClipFolder, LibraryAssetKind, Project } from '../../types';
-import { answerReminder, reminderForThisLaunch } from '../../lib/backup/backupReminder';
-import { deleteProject, listFolders, listProjects, saveProject, storageInfo } from '../../lib/db';
+import { answerReminder, reminderForThisLaunch, subscribeBackupChanges } from '../../lib/backup/backupReminder';
+import { deleteProject, getProjectSnapshot, listFolders, listProjects, saveProject, saveProjectIfVersion, storageInfo } from '../../lib/db';
 import { canEncodeVideo } from '../../lib/platform/device';
 import { LIBRARY_SYNC_ERROR_EVENT, LIBRARY_SYNC_PROGRESS_EVENT, syncNativeLibrary } from '../../lib/library/libraryMirror';
 import type { LibrarySyncProgress } from '../../lib/library/libraryMirror';
@@ -20,7 +20,7 @@ import { requestNativeDocumentsPermission } from '../../lib/platform/native';
 import { openCamera, openCloud, openProject, openStudio } from '../../lib/navigation/route';
 import { ago, formatBytes, formatDuration, isAndroid, isIOS, isNativeApp, isStandalone, uid } from '../../lib/shared/util';
 import { useApp } from '../../state/app';
-import { toast } from '../../state/editor/store';
+import { drainEditorSaveQueue, flushProjectSaveChecked, toast } from '../../state/editor/store';
 import { BackupSheet } from '../settings/BackupSheet';
 import { BackgroundDownloadNotice } from '../shared/BackgroundDownloadNotice';
 import { ClipsLibrary } from '../library/Clips';
@@ -85,7 +85,7 @@ export function Home() {
 
   /** Reloads the independent IndexedDB project list and device storage estimate. */
   const refresh = () => {
-    void Promise.all([listProjects(), listFolders()])
+    void drainEditorSaveQueue().then(() => Promise.all([listProjects(), listFolders()]))
       .then(([nextProjects, nextFolders]) => {
         setProjects(nextProjects);
         setFolders(nextFolders);
@@ -160,9 +160,16 @@ export function Home() {
 
   useEffect(() => {
     let live = true;
-    void reminderForThisLaunch().then((r) => live && setRemind(r));
+    let backedUp = false;
+    const stop = subscribeBackupChanges(() => {
+      backedUp = true;
+      answerReminder();
+      if (live) setRemind(false);
+    });
+    void reminderForThisLaunch().then((r) => live && !backedUp && setRemind(r));
     return () => {
       live = false;
+      stop();
     };
   }, []);
 
@@ -552,13 +559,19 @@ function ProjectRow({ project: p, all, folders, onChanged }: { project: Project;
         const next = await chooseLibraryFolder({ title: `Move "${p.name}"`, currentId: p.folderId, folders });
         if (!next) return;
         if (next.folderId === (p.folderId ?? null)) return;
-        await saveProject({ ...p, folderId: next.folderId, updatedAt: Date.now() });
+        await flushProjectSaveChecked(p.id);
+        const current = await getProjectSnapshot(p.id);
+        if (!current) throw new Error('Project no longer exists');
+        await saveProjectIfVersion({ ...current.project, folderId: next.folderId, updatedAt: Date.now() }, current.version);
         onChanged();
         toast(next.folderId ? `Moved to ${next.folders.find((folder) => folder.id === next.folderId)?.name ?? 'folder'}` : 'Removed from folder');
       } else if (choice === 'rename') {
         const name = (await promptDialog({ title: 'Rename project', value: p.name, confirm: 'Rename' }))?.trim();
         if (!name || name === p.name) return;
-        await saveProject({ ...p, name, updatedAt: Date.now() });
+        await flushProjectSaveChecked(p.id);
+        const current = await getProjectSnapshot(p.id);
+        if (!current) throw new Error('Project no longer exists');
+        await saveProjectIfVersion({ ...current.project, name, updatedAt: Date.now() }, current.version);
         onChanged();
       } else if (choice === 'duplicate') {
         const now = Date.now();
@@ -574,6 +587,7 @@ function ProjectRow({ project: p, all, folders, onChanged }: { project: Project;
           danger: true,
         });
         if (!ok) return;
+        await drainEditorSaveQueue();
         await deleteProject(p.id);
         onChanged();
         toast('Project deleted');

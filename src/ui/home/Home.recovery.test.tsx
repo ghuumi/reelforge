@@ -2,7 +2,8 @@ import { Children, isValidElement, type ReactElement, type ReactNode } from 'rea
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { syncNativeLibrary } from '../../lib/library/libraryMirror';
 import { requestNativeDocumentsPermission } from '../../lib/platform/native';
-import { toast } from '../../state/editor/store';
+import { listProjects } from '../../lib/db';
+import { drainEditorSaveQueue, toast } from '../../state/editor/store';
 import { Home } from './Home';
 
 const harness = vi.hoisted(() => ({ slots: [] as unknown[], cursor: 0, effects: [] as (() => void)[] }));
@@ -38,8 +39,16 @@ vi.mock('../../lib/db', async (original) => ({
   listFolders: vi.fn(async () => []),
   storageInfo: vi.fn(async () => ({ usage: 0, quota: 0 })),
 }));
-vi.mock('../../lib/backup/backupReminder', () => ({ answerReminder: vi.fn(), reminderForThisLaunch: vi.fn(async () => false) }));
-vi.mock('../../state/editor/store', async (original) => ({ ...await original<typeof import('../../state/editor/store')>(), toast: vi.fn() }));
+vi.mock('../../lib/backup/backupReminder', () => ({
+  answerReminder: vi.fn(),
+  reminderForThisLaunch: vi.fn(async () => false),
+  subscribeBackupChanges: vi.fn(() => () => {}),
+}));
+vi.mock('../../state/editor/store', async (original) => ({
+  ...await original<typeof import('../../state/editor/store')>(),
+  drainEditorSaveQueue: vi.fn(async () => {}),
+  toast: vi.fn(),
+}));
 
 interface Props {
   children?: ReactNode;
@@ -67,8 +76,21 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
+it('waits for queued editor saves before reading the project list', async () => {
+  let finish!: () => void;
+  vi.mocked(drainEditorSaveQueue).mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+  vi.mocked(syncNativeLibrary).mockResolvedValueOnce({
+    recoveryComplete: true, mirrorPublication: 'unchanged', restored: 0, mirrored: false, records: 0,
+  });
+  render();
+  expect(listProjects).not.toHaveBeenCalled();
+  finish();
+  await vi.waitFor(() => expect(listProjects).toHaveBeenCalledOnce());
+});
+
 it('shows a startup warning and persistent guidance for inaccessible recovery files', async () => {
   vi.mocked(syncNativeLibrary).mockResolvedValueOnce({
+    recoveryComplete: false, mirrorPublication: 'not-attempted',
     restored: 1, mirrored: false, records: 1, skipped: 1, permissionRequired: true, warning: 'Documents access is denied.',
   });
   render();
@@ -83,8 +105,14 @@ it('shows a startup warning and persistent guidance for inaccessible recovery fi
 
 it('shows a warning returned after the permission request', async () => {
   vi.mocked(syncNativeLibrary)
-    .mockResolvedValueOnce({ restored: 0, mirrored: false, records: 0, permissionRequired: true })
-    .mockResolvedValueOnce({ restored: 0, mirrored: false, records: 0, permissionRequired: true, warning: 'Documents access is denied.' });
+    .mockResolvedValueOnce({
+      recoveryComplete: false, mirrorPublication: 'not-attempted',
+      restored: 0, mirrored: false, records: 0, permissionRequired: true,
+    })
+    .mockResolvedValueOnce({
+      recoveryComplete: false, mirrorPublication: 'not-attempted',
+      restored: 0, mirrored: false, records: 0, permissionRequired: true, warning: 'Documents access is denied.',
+    });
   vi.mocked(requestNativeDocumentsPermission).mockResolvedValueOnce(true);
   render();
   await vi.waitFor(() => {

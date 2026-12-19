@@ -838,8 +838,9 @@ describe('a feature that keeps its own data', () => {
   it('skips a file that has gone since it was counted', async () => {
     const feature = two();
     feature.file = async () => undefined;
-    const { blob } = await backUp(withNotes(feature));
+    const { blob, summary } = await backUp(withNotes(feature));
     expect((await openBackup(blob)).index.extras?.notes?.files).toEqual({});
+    expect(summary.missing).toBe(1);
   });
 
   it('reports progress as its files are copied, never going backwards', async () => {

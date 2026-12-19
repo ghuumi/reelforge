@@ -7,7 +7,9 @@ import { create } from 'zustand';
 import { produce, setAutoFreeze, type Draft } from 'immer';
 import type { Project } from '../../types';
 import { findItem, normalize, projectDuration } from '../../lib/editor/layout';
-import { saveProject } from '../../lib/db';
+import { db, ProjectSaveConflictError, saveProject, saveProjectIfVersion } from '../../lib/db';
+import { libraryRecordKey } from '../../lib/library/librarySnapshot';
+import type { LibraryVersion } from '../../lib/library/librarySnapshot';
 import { debounce } from '../../lib/shared/util';
 
 // The preview/export engines only read projects; skipping deep-freeze keeps big edits fast.
@@ -66,6 +68,8 @@ export interface ApplyOptions {
 interface EditorState {
   /** The normalized, currently open project; null outside the editor route. */
   project: Project | null;
+  /** A project deleted by another writer, awaiting navigation away from the editor route. */
+  deletedProjectId: string | null;
   /** ID of the selected main, overlay, text, or audio item. */
   selectedId: string | null;
   /** Active editor sheet, rendered centrally by the SheetHost. */
@@ -82,9 +86,11 @@ interface EditorState {
   task: Task | null;
 
   /** Opens a normalized project and resets editor-local selection/history state. */
-  open(p: Project): void;
+  open(p: Project, version?: LibraryVersion): void;
   /** Flushes pending persistence and clears project-local state before leaving. */
   close(): void;
+  /** Drops local editor state after a database-confirmed deletion conflict. */
+  invalidateDeletedProject(id: string, session: EditorSaveSession): void;
   /** Applies an Immer edit, normalizes it, records history, and schedules saving. */
   apply(recipe: (p: Draft<Project>) => void, opts?: ApplyOptions): void;
   /** Captures the project snapshot from which a continuous UI gesture is derived. */
@@ -114,31 +120,132 @@ interface EditorState {
 let mergeKey: string | null = null;
 let mergeAt = 0;
 let toastSeq = 0;
+interface EditorSaveSession {
+  id: string;
+  version?: LibraryVersion;
+}
 
-let pending: Project | null = null;
+let editorSession: EditorSaveSession | null = null;
+
+let pending: { project: Project; session: EditorSaveSession | null } | null = null;
+let saveQueueRevision = 0;
+// A whole-library backup must not overlook a failed write to another project.
+const saveFailures = new Map<string, { error: unknown; priorDeletion: string | null | undefined }>();
+let saving: Promise<void> | null = null;
+
+function deletionVersion(change: { deleted: boolean; version: { clock: number; actor: string } } | undefined): string | null {
+  return change?.deleted ? JSON.stringify(change.version) : null;
+}
 
 /** Writes the newest pending debounce snapshot, adding the last-save timestamp. */
 function saveNow() {
-  const p = pending;
-  if (!p) return;
+  const queued = pending;
+  if (!queued) return;
+  const { project: p, session } = queued;
   pending = null;
-  void saveProject({ ...p, updatedAt: Date.now() }).catch((e) => {
-    console.error('save failed', e);
-    useEditor.getState().toast('Could not save: device storage may be full', 'error');
+  const baseline = db()
+    .then((database) => database.get('libraryChanges', libraryRecordKey('project', p.id)))
+    .then(deletionVersion, () => undefined);
+  const previous = saving ? saving.catch(() => undefined) : Promise.resolve();
+  let priorDeletion: string | null | undefined;
+  const write = previous.then(async () => {
+    priorDeletion = await baseline;
+    const expected = session?.id === p.id ? session.version : undefined;
+    if (expected) {
+      const version = await saveProjectIfVersion({ ...p, updatedAt: Date.now() }, expected);
+      if (session?.id === p.id && session.version === expected) {
+        session.version = version;
+      }
+    } else await saveProject({ ...p, updatedAt: Date.now() });
+  }).then(() => {
+    saveFailures.delete(p.id);
+  }).catch((error) => {
+    if (error instanceof ProjectSaveConflictError && error.deleted) {
+      saveFailures.delete(p.id);
+      if (pending?.session === session) pending = null;
+      const state = useEditor.getState();
+      if (session && editorSession === session && state.project?.id === p.id) {
+        state.toast('This project was deleted elsewhere. Returning to your projects.', 'error');
+        state.invalidateDeletedProject(p.id, session);
+      }
+      return;
+    }
+    console.error('save failed', error);
+    useEditor.getState().toast(
+      error instanceof ProjectSaveConflictError
+        ? 'Project changed elsewhere. Reopen it before continuing.'
+        : 'Could not save: device storage may be full',
+      'error',
+    );
+    saveFailures.set(p.id, { error, priorDeletion });
+    throw error;
   });
+  saving = write;
+  void write.then(
+    () => { if (saving === write) saving = null; },
+    () => { if (saving === write) saving = null; },
+  );
 }
 
 const saveLater = debounce(saveNow, 600);
 
 /** Coalesces rapid project edits into a single delayed IndexedDB save. */
 function persist(p: Project) {
-  pending = p;
+  pending = { project: p, session: editorSession?.id === p.id ? editorSession : null };
+  saveQueueRevision += 1;
   saveLater();
 }
 
 /** Writes any pending project changes immediately. */
 export function flushSave() {
   saveNow();
+}
+
+/** Drains queued editor writes before reading or deleting a project, without masking failures. */
+export async function drainEditorSaveQueue(): Promise<void> {
+  while (pending || saving) {
+    saveNow();
+    const write = saving;
+    if (write) await write.catch(() => undefined);
+  }
+}
+
+/** Drains queued writes and rejects only when the requested project's save remains failed. */
+export async function flushProjectSaveChecked(id: string): Promise<void> {
+  while (pending || saving) {
+    saveNow();
+    const write = saving;
+    if (write) await write.catch(() => undefined);
+  }
+  const failure = saveFailures.get(id);
+  if (failure) throw failure.error;
+}
+
+/** Flushes and waits for the editor's durable save before a whole-library operation. */
+export async function flushSaveChecked(): Promise<void> {
+  while (true) {
+    await drainEditorSaveQueue();
+    const revision = saveQueueRevision;
+    if (saveFailures.size) {
+      try {
+        const database = await db();
+        for (const [id, failure] of saveFailures) {
+          const change = await database.get('libraryChanges', libraryRecordKey('project', id));
+          if (change?.deleted && failure.priorDeletion !== undefined &&
+              deletionVersion(change) !== failure.priorDeletion &&
+              saveFailures.get(id) === failure && !saving &&
+              pending?.project.id !== id && useEditor.getState().project?.id !== id) {
+            saveFailures.delete(id);
+          }
+        }
+      } catch {
+        // Without a confirmed tombstone, retain the original save failure.
+      }
+    }
+    if (revision !== saveQueueRevision || pending || saving) continue;
+    if (saveFailures.size) throw saveFailures.values().next().value!.error;
+    return;
+  }
 }
 
 /** Rejects stale item selections after an edit, undo, redo, or project replacement. */
@@ -153,6 +260,7 @@ function validSelection(p: Project | null, id: string | null): string | null {
  */
 export const useEditor = create<EditorState>()((set, get) => ({
   project: null,
+  deletedProjectId: null,
   selectedId: null,
   sheet: null,
   sheetArg: null,
@@ -164,11 +272,13 @@ export const useEditor = create<EditorState>()((set, get) => ({
   task: null,
 
   /** Normalize the loaded project and establish a fresh undo timeline and zoom. */
-  open(p) {
+  open(p, version) {
     const proj = produce(p, (d) => normalize(d as Project));
+    editorSession = { id: proj.id, version };
     mergeKey = null;
     set({
       project: proj,
+      deletedProjectId: null,
       selectedId: null,
       sheet: null,
       sheetArg: null,
@@ -182,7 +292,25 @@ export const useEditor = create<EditorState>()((set, get) => ({
   /** Save once before dropping all state that belongs to the active project. */
   close() {
     saveNow();
-    set({ project: null, selectedId: null, sheet: null, sheetArg: null, past: [], future: [], gestureBase: null, task: null });
+    set({ project: null, deletedProjectId: null, selectedId: null, sheet: null, sheetArg: null, past: [], future: [], gestureBase: null, task: null });
+  },
+
+  /** Drop edits for a project whose deletion was confirmed by the database boundary. */
+  invalidateDeletedProject(id, session) {
+    if (editorSession !== session || get().project?.id !== id) return;
+    if (pending?.session === session) pending = null;
+    editorSession = null;
+    set({
+      project: null,
+      deletedProjectId: id,
+      selectedId: null,
+      sheet: null,
+      sheetArg: null,
+      past: [],
+      future: [],
+      gestureBase: null,
+      task: null,
+    });
   },
 
   /**

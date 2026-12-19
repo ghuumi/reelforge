@@ -20,14 +20,13 @@ vi.mock('@capacitor/core', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@capacitor/core')>();
   return { ...actual, Capacitor: { ...actual.Capacitor, getPlatform: () => 'android' } };
 });
-vi.mock('../../state/editor/store', () => ({
-  useEditor: {
-    getState: () => ({
-      selectedId: harness.selectedId, select: harness.select, undo: harness.undo, redo: harness.redo,
-      past: ['edit'], gestureBase: null,
-    }),
-  },
-}));
+vi.mock('../../state/editor/store', () => {
+  const getState = () => ({
+    selectedId: harness.selectedId, select: harness.select, undo: harness.undo, redo: harness.redo,
+    past: ['edit'], gestureBase: null, deletedProjectId: null, project: {},
+  });
+  return { useEditor: Object.assign((selector: (state: ReturnType<typeof getState>) => unknown) => selector(getState()), { getState }) };
+});
 vi.mock('../../lib/navigation/route', () => ({ useRoute: () => ({ name: 'editor', id: 'project' }), goHome: vi.fn() }));
 // The keyboard harness never loads a project or renders export controls.
 vi.mock('../../lib/media', () => ({}));

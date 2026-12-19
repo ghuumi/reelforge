@@ -20,7 +20,7 @@ describes how those contracts cooperate.
 | Subsystem | Files | Primary responsibility |
 | --- | --- | --- |
 | Timeline domain helpers | `editor/defaults.ts`, `editor/layout.ts`, `editor/clip.ts` | Construct projects/items and apply timing, lane, trim, split, crop and clip-range rules |
-| Persistence | `db.ts`, `backup/backup.ts`, `backup/backupStore.ts`, `backup/backupReminder.ts`, `build.ts` | IndexedDB schema, backup container (with a section for each feature that keeps its own data), merge restore, live preference adapter and update reminders |
+| Persistence | `db.ts`, `backup/backup.ts`, `backup/backupStore.ts`, `backup/backupReminder.ts`, `backup/autoBackupSettings.ts`, `backup/autoBackupRetention.ts`, `backup/backupActivity.ts`, `backup/autoBackup.ts`, `build.ts` | IndexedDB schema, portable backup container and merge restore, live preference adapter, update reminders, and foreground scheduled backups with bounded retention |
 | Cloud storage | `cloud/storage/cloudStorage.ts`, `cloud/transfers/cloudBrowse.ts`, `cloud/transfers/cloudTransfer.ts`, `cloud/authentication/azureIdentity.ts` | Connect an Azure container through Android Microsoft sign-in or a limited SAS, manage opt-in storage lifetime, upload block blobs, list the container as folders and files, download with progress and prepare a selection for saving or a new project, all with cancellation |
 | Media | `media.ts`, `library/library.ts` | Probe/import bytes, cache decoded resources, generate thumbnails/waveforms, capture frames and expose saved clips as project assets |
 | Text/appearance | `editor/text.ts`, `effects/filters.ts`, `effects/color.ts`, `effects/background.ts` | Shared typography rasterization, presets/effects, WCAG color math and background-removal migration |
@@ -59,7 +59,9 @@ describes how those contracts cooperate.
   `putThumbs`, `getPeaks`, `putPeaks`, `listClips`, `listClipIds`, `getClip`,
   `putClip`, `updateClipMeta`, `deleteClip`, `listFolders`, `putFolder`,
   `deleteFolder`, `projectMediaIds`, `gcMedia`, `storageInfo`,
-  `requestPersistence`, plus `ThumbRecord`, `PeakRecord` and `ClipRecord`.
+  `requestPersistence`, `currentLibraryActor`, and `currentDurableBackupActor`
+  (a separate identity initialized under Web Locks and verified in localStorage),
+  plus `ThumbRecord`, `PeakRecord` and `ClipRecord`.
 - **`backup/backupStore.ts`** — `appStore`, the production `BackupStore` bridge from
   abstract backup operations to IndexedDB and localStorage, with immediate
   application of restored theme/look preferences. Its `extras` is
@@ -117,10 +119,37 @@ describes how those contracts cooperate.
   `BackupSummary`, `BackupEstimate`, `estimateBackup`, `writeBackup`,
   `OpenedBackup`, `openBackup`, `RestoreOptions`/`RestoreSummary`,
   `restoreBackup`.
-- **`backup/backupReminder.ts`** — `LAST_BUILD_KEY`, `LAST_BACKUP_KEY`,
+- **`backup/backupReminder.ts`** — `LAST_BUILD_KEY`, `LAST_BACKUP_KEY`, `LAST_AUTO_BACKUP_KEY`,
   `RECENT_BACKUP_MS`, `ReminderInput`/`ReminderEnv`, `shouldRemind`,
-  `readLastBackup`, `markBackedUp`, `checkReminder`,
-  `reminderForThisLaunch`, `answerReminder`.
+  `readLastBackup`, `markBackedUp`, `readLastAutoBackup`, `markAutoBackedUp`, backup-change subscriptions,
+  `checkReminder`, `reminderForThisLaunch`, `answerReminder`.
+- **`backup/autoBackupSettings.ts`** — the versioned device-local automatic
+  schedule, supported cadence and destination types, validation, storage/events,
+  and the shared due-date calculation. The preference is deliberately absent
+  from portable backup `SETTING_KEYS`, so restoring an archive cannot enable an
+  automatic external upload on a different device.
+- **`backup/backupActivity.ts`** — a manual/automatic owner for backup,
+  restore and share jobs, coordinated across tabs where Web Locks are available
+  and page-local otherwise.
+- **`backup/autoBackup.ts`** — validates a due schedule before building a full
+  `BlobSink` backup, first awaiting pending editor and Android recovery-library
+  writes, saves to a package-scoped `Documents/ReelForge/Backups/<package>` folder
+  on Android or uploads to three direct-Azure slots scoped by the durably persisted
+  installation actor, records scheduled success independently of manual backups, and starts
+  one foreground scheduler. Cross-tab Web Locks serialize work, active runs
+  abort when destinations change, and recovery merge completion is checked
+  separately from mirror-publication maintenance. `autoBackupRetention.ts`
+  keeps three marked Android archives with collision-resistant per-run names,
+  publishing them only after a temporary write completes, and uses three fixed
+  atomic Azure overwrite slots, without requiring List or Delete permission.
+  Legacy/unscoped Android archives and Azure slots are preserved. Before a
+  device write, and again after successful publication, retention reclaims only
+  exact package-owned automatic `.writing` names whose mtime is at least one
+  hour old. Recent, future, or unknown-age temporary files are left alone and
+  never count toward the three completed archives. Startup,
+  resume, connectivity, cloud-connection and setting changes can trigger a
+  check; hidden pages and unavailable destinations wait, and failures back off
+  without silently retrying in a loop.
 - **`build.ts`** — build-time `BUILD_ID`, falling back to `dev` for local and
   unbuilt environments. The Experimental release appends `+` and the first
   seven characters of the private downloaders' commit to the public commit.
@@ -398,6 +427,21 @@ after the shared volume passes a free-space check that keeps 64 MiB in reserve;
 even if one of its source media files is absent, and later records continue.
 Android 7–10 defers its storage permission prompt until the user chooses the
 Home recovery action, while Android 11+ does not need that permission.
+
+`syncNativeLibrary` reports recovery and mirror publication separately:
+`recoveryComplete` is false when access is required, a selected manifest/head
+(including the historical package alias) is unreadable, or a record could not
+be restored; `mirrorPublication` is
+`not-attempted`, `not-needed`, `unchanged`, `published`, or `failed`. A
+publication failure can therefore coexist with `recoveryComplete: true`.
+`mirrored` remains true only when this call wrote a new snapshot; it is not a
+recovery-completeness signal. To preserve the established rejection behavior,
+a publication failure with no restored records rejects as
+`LibraryMirrorPublicationError` (also carrying the recovery and publication
+outcomes); when records were restored, the sync resolves with
+the same separated status and warning. Since concurrent callers share the
+same in-flight promise, this typed error is consistent for callers joining
+either a recovery- or scheduler-started sync.
 
 ## Backup container and restore semantics
 

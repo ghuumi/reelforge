@@ -17,6 +17,7 @@ const fake = vi.hoisted(() => ({
   nextMtime: 1,
   writes: [] as string[],
   textReads: [] as string[],
+  persistentWriteError: null as null | ((path: string) => Error | undefined),
   directoryReads: 0,
   recordLists: 0,
   writeHook: null as null | ((path: string) => Promise<void>),
@@ -115,6 +116,8 @@ vi.mock('../platform/native', () => ({
   },
   nativeReplaceText: async (path: string, text: string) => {
     if (fake.permissionDenied.has(path)) throw new Error(`rename failed: EACCES (Permission denied): ${path}`);
+    const persistentError = fake.persistentWriteError?.(path);
+    if (persistentError) throw persistentError;
     fake.writes.push(path);
     const hook = fake.writeHook;
     fake.writeHook = null;
@@ -158,8 +161,21 @@ vi.mock('../backup/backupStore', () => ({
 vi.mock('../build', () => ({ BUILD_ID: 'test' }));
 
 import { createLibraryManifest, LIBRARY_CHANGED_EVENT, sha256Hex } from './librarySnapshot';
-import { LIBRARY_SYNC_ERROR_EVENT, LIBRARY_SYNC_PROGRESS_EVENT, startNativeLibraryMirror, syncNativeLibrary } from './libraryMirror';
-import { NATIVE_LIBRARY_ALIAS_HEADS, NATIVE_LIBRARY_ALIAS_MANIFEST, NATIVE_LIBRARY_HEADS, NATIVE_LIBRARY_LEGACY_HEADS, NATIVE_LIBRARY_LEGACY_MANIFEST, NATIVE_LIBRARY_MANIFEST } from '../platform/native';
+import {
+  LIBRARY_SYNC_ERROR_EVENT,
+  LIBRARY_SYNC_PROGRESS_EVENT,
+  LibraryMirrorPublicationError,
+  startNativeLibraryMirror,
+  syncNativeLibrary,
+} from './libraryMirror';
+import {
+  NATIVE_LIBRARY_ALIAS_HEADS,
+  NATIVE_LIBRARY_ALIAS_MANIFEST,
+  NATIVE_LIBRARY_HEADS,
+  NATIVE_LIBRARY_LEGACY_HEADS,
+  NATIVE_LIBRARY_LEGACY_MANIFEST,
+  NATIVE_LIBRARY_MANIFEST,
+} from '../platform/native';
 
 describe('the chunked native recovery mirror', () => {
   const values = new Map<string, string>();
@@ -186,6 +202,7 @@ describe('the chunked native recovery mirror', () => {
     fake.directoryReads = 0;
     fake.recordLists = 0;
     fake.writeHook = null;
+    fake.persistentWriteError = null;
     fake.merged.length = 0;
     fake.settings.clear();
     fake.permission = 'granted';
@@ -194,6 +211,17 @@ describe('the chunked native recovery mirror', () => {
     fake.rangeReads = 0;
     vi.stubGlobal('localStorage', storage);
     vi.stubGlobal('navigator', { storage: {} });
+  });
+
+  it('marks an empty recovery pass complete when there is no mirror to publish', async () => {
+    await expect(syncNativeLibrary()).resolves.toEqual({
+      recoveryComplete: true,
+      mirrorPublication: 'not-needed',
+      restored: 0,
+      mirrored: false,
+      records: 0,
+    });
+    expect(fake.writes).toEqual([]);
   });
 
   const localProject = (id = 'p1'): Extract<LocalLibraryRecord, { kind: 'project'; deleted: false }> => ({
@@ -251,12 +279,24 @@ describe('the chunked native recovery mirror', () => {
       },
     ];
 
-    await expect(syncNativeLibrary()).resolves.toEqual({ restored: 0, mirrored: true, records: 1 });
+    await expect(syncNativeLibrary()).resolves.toEqual({
+      recoveryComplete: true,
+      mirrorPublication: 'published',
+      restored: 0,
+      mirrored: true,
+      records: 1,
+    });
     expect(fake.writes).toContain('ReelForge/Library/io.github.monicariverawork.reelforge/heads/stable-install.json');
     expect(fake.writes).toContain(NATIVE_LIBRARY_MANIFEST);
 
     fake.writes.length = 0;
-    await expect(syncNativeLibrary()).resolves.toEqual({ restored: 0, mirrored: false, records: 1 });
+    await expect(syncNativeLibrary()).resolves.toEqual({
+      recoveryComplete: true,
+      mirrorPublication: 'unchanged',
+      restored: 0,
+      mirrored: false,
+      records: 1,
+    });
     expect(fake.writes).toEqual([]);
   });
 
@@ -291,7 +331,12 @@ describe('the chunked native recovery mirror', () => {
     );
     fake.texts.set(NATIVE_LIBRARY_MANIFEST, JSON.stringify(manifest));
 
-    await expect(syncNativeLibrary()).resolves.toMatchObject({ restored: 2, mirrored: true });
+    await expect(syncNativeLibrary()).resolves.toMatchObject({
+      recoveryComplete: true,
+      mirrorPublication: 'published',
+      restored: 2,
+      mirrored: true,
+    });
     expect(fake.merged.map((record) => record.id)).toEqual(['incomplete', 'later']);
   });
 
@@ -321,6 +366,8 @@ describe('the chunked native recovery mirror', () => {
     ];
 
     await expect(syncNativeLibrary()).resolves.toEqual({
+      recoveryComplete: false,
+      mirrorPublication: 'not-attempted',
       restored: 0,
       mirrored: false,
       records: 0,
@@ -336,6 +383,8 @@ describe('the chunked native recovery mirror', () => {
     fake.permissionDenied.add(NATIVE_LIBRARY_MANIFEST);
 
     await expect(syncNativeLibrary()).resolves.toMatchObject({
+      recoveryComplete: false,
+      mirrorPublication: 'published',
       restored: 0,
       mirrored: true,
       permissionRequired: true,
@@ -357,14 +406,25 @@ describe('the chunked native recovery mirror', () => {
     fake.binary.set(`${chunks}/after.bin`, new Uint8Array([2]));
     fake.mtimes.set(`${chunks}/after.bin`, 2000);
 
-    await expect(syncNativeLibrary()).resolves.toEqual({ restored: 0, mirrored: true, records: 1 });
+    await expect(syncNativeLibrary()).resolves.toEqual({
+      recoveryComplete: false,
+      mirrorPublication: 'published',
+      restored: 0,
+      mirrored: true,
+      records: 1,
+    });
     expect(fake.texts.get(NATIVE_LIBRARY_MANIFEST)).toBe('{}');
     expect(fake.binary.has(`${chunks}/before.bin`)).toBe(true);
     expect(fake.binary.has(`${chunks}/after.bin`)).toBe(true);
 
     fake.local = [];
     values.clear();
-    await expect(syncNativeLibrary()).resolves.toMatchObject({ restored: 1, mirrored: true });
+    await expect(syncNativeLibrary()).resolves.toMatchObject({
+      recoveryComplete: false,
+      mirrorPublication: 'published',
+      restored: 1,
+      mirrored: true,
+    });
     expect(fake.merged.map((record) => record.id)).toEqual(['p1']);
   });
 
@@ -376,12 +436,24 @@ describe('the chunked native recovery mirror', () => {
       fake.permissionDenied.add(path);
     }
 
-    await expect(syncNativeLibrary()).resolves.toEqual({ restored: 0, mirrored: true, records: 1 });
+    await expect(syncNativeLibrary()).resolves.toEqual({
+      recoveryComplete: false,
+      mirrorPublication: 'published',
+      restored: 0,
+      mirrored: true,
+      records: 1,
+    });
     expect(fake.writes).toEqual([`${NATIVE_LIBRARY_HEADS}/${fake.actor}.json`]);
 
     fake.revision = '2';
     fake.local.push(localProject('p2'));
-    await expect(syncNativeLibrary()).resolves.toEqual({ restored: 0, mirrored: true, records: 2 });
+    await expect(syncNativeLibrary()).resolves.toEqual({
+      recoveryComplete: false,
+      mirrorPublication: 'published',
+      restored: 0,
+      mirrored: true,
+      records: 2,
+    });
     expect(JSON.parse(fake.texts.get(`${NATIVE_LIBRARY_HEADS}/${fake.actor}.json`)!).records.map((record: { id: string }) => record.id)).toEqual(['p1', 'p2']);
   });
 
@@ -391,7 +463,13 @@ describe('the chunked native recovery mirror', () => {
     fake.texts.set(head, '{}');
     fake.permissionDenied.add(head);
 
-    await expect(syncNativeLibrary()).resolves.toEqual({ restored: 0, mirrored: true, records: 1 });
+    await expect(syncNativeLibrary()).resolves.toEqual({
+      recoveryComplete: false,
+      mirrorPublication: 'published',
+      restored: 0,
+      mirrored: true,
+      records: 1,
+    });
     expect(fake.texts.get(head)).toBe('{}');
     expect(JSON.parse(fake.texts.get(`${NATIVE_LIBRARY_HEADS}/${fake.actor}-1.json`)!).records.map((record: { id: string }) => record.id)).toEqual(['p1']);
     expect(fake.texts.has(NATIVE_LIBRARY_MANIFEST)).toBe(true);
@@ -403,7 +481,13 @@ describe('the chunked native recovery mirror', () => {
     fake.binary.set(backupPath, new Uint8Array(32));
     fake.permissionDenied.add(backupPath);
 
-    await expect(syncNativeLibrary()).resolves.toEqual({ restored: 0, mirrored: true, records: 1 });
+    await expect(syncNativeLibrary()).resolves.toEqual({
+      recoveryComplete: false,
+      mirrorPublication: 'published',
+      restored: 0,
+      mirrored: true,
+      records: 1,
+    });
     expect(fake.binary.get(backupPath)).toEqual(new Uint8Array(32));
     expect(fake.texts.has(NATIVE_LIBRARY_MANIFEST)).toBe(true);
   });
@@ -413,7 +497,12 @@ describe('the chunked native recovery mirror', () => {
     const manifest = await createLibraryManifest([localProject('fallback')], {}, { build: 'old', writer: 'old-install' });
     fake.texts.set(`${head}.${fallback}`, JSON.stringify(manifest));
 
-    await expect(syncNativeLibrary()).resolves.toMatchObject({ restored: 1, mirrored: true });
+    await expect(syncNativeLibrary()).resolves.toMatchObject({
+      recoveryComplete: true,
+      mirrorPublication: 'published',
+      restored: 1,
+      mirrored: true,
+    });
     expect(fake.merged.map((record) => record.id)).toContain('fallback');
     expect(fake.textReads).toContain(head);
     expect(fake.textReads.some((path) => path === `${head}.${fallback}`)).toBe(false);
@@ -425,7 +514,12 @@ describe('the chunked native recovery mirror', () => {
     fake.texts.set(head, '{}');
     fake.deniedOnce.add(head);
 
-    await expect(syncNativeLibrary()).resolves.toMatchObject({ mirrored: true, records: 1 });
+    await expect(syncNativeLibrary()).resolves.toMatchObject({
+      recoveryComplete: false,
+      mirrorPublication: 'published',
+      mirrored: true,
+      records: 1,
+    });
     expect(fake.texts.get(head)).toBe('{}');
     expect(fake.writes).not.toContain(head);
   });
@@ -490,6 +584,8 @@ describe('the chunked native recovery mirror', () => {
     fake.permissionDenied.add(denied);
 
     await expect(syncNativeLibrary()).resolves.toMatchObject({
+      recoveryComplete: false,
+      mirrorPublication: 'not-attempted',
       mirrored: false,
       permissionRequired: true,
       warning: expect.stringContaining('Documents access is denied'),
@@ -538,7 +634,13 @@ describe('the chunked native recovery mirror', () => {
     fake.permissionDenied.add(denied);
 
     const result = await syncNativeLibrary();
-    expect(result).toMatchObject({ mirrored: false, skipped: 1, warning: expect.any(String) });
+    expect(result).toMatchObject({
+      recoveryComplete: false,
+      mirrorPublication: 'not-attempted',
+      mirrored: false,
+      skipped: 1,
+      warning: expect.any(String),
+    });
     expect(result.permissionRequired).toBeUndefined();
     expect(result.warning).toContain('damaged');
     expect(result.warning).not.toContain('Missing');
@@ -552,6 +654,8 @@ describe('the chunked native recovery mirror', () => {
     fake.permissionDenied.add(NATIVE_LIBRARY_LEGACY_MANIFEST);
 
     await expect(syncNativeLibrary()).resolves.toMatchObject({
+      recoveryComplete: false,
+      mirrorPublication: 'not-attempted',
       mirrored: false,
       permissionRequired: true,
       warning: expect.stringContaining('Documents access is denied'),
@@ -559,7 +663,12 @@ describe('the chunked native recovery mirror', () => {
     expect(fake.writes).toEqual([]);
 
     fake.permissionDenied.delete(NATIVE_LIBRARY_LEGACY_MANIFEST);
-    await expect(syncNativeLibrary()).resolves.toMatchObject({ restored: 1, mirrored: true });
+    await expect(syncNativeLibrary()).resolves.toMatchObject({
+      recoveryComplete: true,
+      mirrorPublication: 'published',
+      restored: 1,
+      mirrored: true,
+    });
     expect(fake.merged.map((record) => record.id)).toContain('legacy-denied');
   });
 
@@ -574,6 +683,8 @@ describe('the chunked native recovery mirror', () => {
     values.set('rf-library-mirror-revision-v2', fake.revision);
 
     await expect(syncNativeLibrary()).resolves.toMatchObject({
+      recoveryComplete: false,
+      mirrorPublication: 'unchanged',
       restored: 0,
       mirrored: false,
       records: 1,
@@ -830,7 +941,13 @@ describe('the chunked native recovery mirror', () => {
     values.set('rf-library-imported-snapshot-v2', `${manifest.writer}:${manifest.recordsHash}`);
     values.set('rf-library-mirror-revision-v2', fake.revision);
 
-    await expect(syncNativeLibrary()).resolves.toEqual({ restored: 0, mirrored: true, records: 0 });
+    await expect(syncNativeLibrary()).resolves.toEqual({
+      recoveryComplete: true,
+      mirrorPublication: 'published',
+      restored: 0,
+      mirrored: true,
+      records: 0,
+    });
     expect(fake.writes).toContain(NATIVE_LIBRARY_MANIFEST);
   });
 
@@ -882,6 +999,66 @@ describe('the chunked native recovery mirror', () => {
     expect(fake.texts.get(NATIVE_LIBRARY_ALIAS_MANIFEST)).toBe(JSON.stringify(alias));
   });
 
+  it('marks a partial historical alias incomplete while continuing publication when a head is unreadable', async () => {
+    const project: Project = {
+      id: 'legacy-alias', name: 'Legacy', createdAt: 1, updatedAt: 1, version: 1, aspect: '9:16', fps: 30,
+      background: { mode: 'blur', color: '#000000', blur: 0.6 }, main: [], overlays: [], texts: [], audios: [],
+    };
+    const current = await createLibraryManifest([], {}, { build: 'current', writer: 'current' });
+    const alias = await createLibraryManifest(
+      [{ kind: 'project', id: project.id, deleted: false, version: { clock: 1, actor: 'alias' }, value: project }],
+      {},
+      { build: 'alias', writer: 'alias' },
+    );
+    const brokenHead = 'ReelForge/Library/io.github.ghuumiruma.reelforge/heads/broken.json';
+    fake.texts.set(NATIVE_LIBRARY_MANIFEST, JSON.stringify(current));
+    fake.texts.set(NATIVE_LIBRARY_ALIAS_MANIFEST, JSON.stringify(alias));
+    fake.texts.set(brokenHead, '{broken');
+    fake.unreadable.add(brokenHead);
+
+    await expect(syncNativeLibrary()).resolves.toMatchObject({
+      recoveryComplete: false,
+      mirrorPublication: 'published',
+      restored: 1,
+      mirrored: true,
+      warning: expect.stringContaining('Could not read'),
+    });
+    expect(fake.merged.map((record) => record.id)).toEqual(['legacy-alias']);
+    expect(fake.texts.has(NATIVE_LIBRARY_MANIFEST)).toBe(true);
+    expect(fake.writes.length).toBeGreaterThan(0);
+  });
+
+  it('reports an unreadable empty historical alias while continuing current publication', async () => {
+    const current = await createLibraryManifest([], {}, { build: 'current', writer: 'current' });
+    fake.texts.set(NATIVE_LIBRARY_MANIFEST, JSON.stringify(current));
+    fake.texts.set(NATIVE_LIBRARY_ALIAS_MANIFEST, '{broken');
+    fake.unreadable.add(NATIVE_LIBRARY_ALIAS_MANIFEST);
+
+    await expect(syncNativeLibrary()).resolves.toMatchObject({
+      recoveryComplete: false,
+      mirrorPublication: 'published',
+      restored: 0,
+      mirrored: true,
+      warning: expect.stringContaining('Could not read'),
+    });
+    expect(fake.texts.has(NATIVE_LIBRARY_MANIFEST)).toBe(true);
+    expect(fake.writes.length).toBeGreaterThan(0);
+  });
+
+  it('keeps an unreadable empty alias incomplete when no current or legacy manifest exists', async () => {
+    fake.texts.set(NATIVE_LIBRARY_ALIAS_MANIFEST, '{broken');
+    fake.unreadable.add(NATIVE_LIBRARY_ALIAS_MANIFEST);
+
+    await expect(syncNativeLibrary()).resolves.toMatchObject({
+      recoveryComplete: false,
+      mirrorPublication: 'not-attempted',
+      restored: 0,
+      mirrored: false,
+      warning: expect.stringContaining('Could not read'),
+    });
+    expect(fake.writes).toEqual([]);
+  });
+
   it('copies alias media chunks into the current package before publishing', async () => {
     const bytes = new Uint8Array([1, 2, 3, 4]);
     const digest = await sha256Hex(bytes);
@@ -895,7 +1072,12 @@ describe('the chunked native recovery mirror', () => {
     }], {}, { build: 'alias', writer: 'alias' });
     fake.texts.set(NATIVE_LIBRARY_ALIAS_MANIFEST, JSON.stringify(alias));
 
-    await expect(syncNativeLibrary()).resolves.toMatchObject({ restored: 1, mirrored: true });
+    await expect(syncNativeLibrary()).resolves.toMatchObject({
+      recoveryComplete: true,
+      mirrorPublication: 'published',
+      restored: 1,
+      mirrored: true,
+    });
     expect(fake.binary.get(currentPath)).toEqual(bytes);
     expect(fake.binary.get(aliasPath)).toEqual(bytes);
     const published = JSON.parse(fake.texts.get(NATIVE_LIBRARY_MANIFEST)!);
@@ -1052,6 +1234,8 @@ describe('the chunked native recovery mirror', () => {
     }
 
     await expect(syncNativeLibrary()).resolves.toMatchObject({
+      recoveryComplete: false,
+      mirrorPublication: 'published',
       restored: 0, mirrored: true, skipped: 1,
       ...(denied ? { permissionRequired: true } : {}),
       warning: expect.stringContaining(denied ? 'Documents access is denied' : 'integrity check'),
@@ -1077,7 +1261,14 @@ describe('the chunked native recovery mirror', () => {
     fake.texts.set(NATIVE_LIBRARY_MANIFEST, JSON.stringify(manifest));
 
     const result = await syncNativeLibrary();
-    expect(result).toMatchObject({ restored: 0, mirrored: true, skipped: 1, warning: expect.stringContaining('Documents access is denied') });
+    expect(result).toMatchObject({
+      recoveryComplete: false,
+      mirrorPublication: 'published',
+      restored: 0,
+      mirrored: true,
+      skipped: 1,
+      warning: expect.stringContaining('Documents access is denied'),
+    });
     expect(result.permissionRequired).toBe(active ? undefined : true);
     expect(JSON.parse(fake.texts.get(NATIVE_LIBRARY_MANIFEST)!).records.some((record: { id: string }) => record.id === 'm1')).toBe(true);
   });
@@ -1105,6 +1296,8 @@ describe('the chunked native recovery mirror', () => {
     const publishedIds = () => JSON.parse(fake.texts.get(NATIVE_LIBRARY_MANIFEST)!).records.map((record: { id: string }) => record.id);
 
     await expect(syncNativeLibrary()).resolves.toMatchObject({
+      recoveryComplete: false,
+      mirrorPublication: 'published',
       restored: 1, mirrored: true, skipped: 1, warning: expect.stringContaining('Documents access is denied'),
     });
     expect(publishedIds()).toEqual(['m1', 'p1']);
@@ -1112,7 +1305,12 @@ describe('the chunked native recovery mirror', () => {
 
     fake.revision = '2';
     fake.local.push({ kind: 'project', id: 'p2', deleted: false, version: { clock: 30, actor: fake.actor }, value: { ...project, id: 'p2', name: 'Later' } });
-    await expect(syncNativeLibrary()).resolves.toMatchObject({ mirrored: true, skipped: 1 });
+    await expect(syncNativeLibrary()).resolves.toMatchObject({
+      recoveryComplete: false,
+      mirrorPublication: 'published',
+      mirrored: true,
+      skipped: 1,
+    });
     expect(publishedIds()).toEqual(['m1', 'p1', 'p2']);
   });
 
@@ -1157,6 +1355,8 @@ describe('the chunked native recovery mirror', () => {
     fake.mtimes.set(oldChunk, 1);
 
     await expect(syncNativeLibrary()).resolves.toMatchObject({
+      recoveryComplete: false,
+      mirrorPublication: 'not-attempted',
       restored: 1,
       mirrored: false,
       warning: expect.stringContaining('Could not read'),
@@ -1178,7 +1378,12 @@ describe('the chunked native recovery mirror', () => {
     fake.texts.set(disappearedHead, JSON.stringify(manifest));
     fake.nullReads.add(disappearedHead);
 
-    await expect(syncNativeLibrary()).resolves.toMatchObject({ restored: 1, mirrored: false });
+    await expect(syncNativeLibrary()).resolves.toMatchObject({
+      recoveryComplete: false,
+      mirrorPublication: 'not-attempted',
+      restored: 1,
+      mirrored: false,
+    });
     expect(fake.merged.map((record) => record.id)).toEqual(['good']);
     expect(fake.writes).toEqual([]);
   });
@@ -1233,7 +1438,12 @@ describe('the chunked native recovery mirror', () => {
       fake.unreadable.add(path);
     }
 
-    await expect(syncNativeLibrary()).resolves.toMatchObject({ restored: 0, mirrored: false });
+    await expect(syncNativeLibrary()).resolves.toMatchObject({
+      recoveryComplete: false,
+      mirrorPublication: 'not-attempted',
+      restored: 0,
+      mirrored: false,
+    });
     expect(fake.merged).toEqual([]);
     expect(fake.writes).toEqual([]);
     expect(fake.binary.has(backupPath)).toBe(true);
@@ -1256,8 +1466,60 @@ describe('the chunked native recovery mirror', () => {
       if (path === writtenHead) fake.unreadable.add(writtenHead);
     };
 
-    await expect(syncNativeLibrary()).resolves.toMatchObject({ restored: 1, mirrored: true });
+    await expect(syncNativeLibrary()).resolves.toMatchObject({
+      recoveryComplete: false,
+      mirrorPublication: 'published',
+      restored: 1,
+      mirrored: true,
+    });
     expect(fake.binary.has(oldChunk)).toBe(true);
+  });
+
+  it('shares a typed publication-only failure with callers joining an in-flight recovery sync', async () => {
+    const manifest = await createLibraryManifest([], {}, { build: 'old', writer: 'old' });
+    const oldManifest = JSON.stringify(manifest);
+    fake.texts.set(NATIVE_LIBRARY_MANIFEST, oldManifest);
+    fake.persistentWriteError = (path) =>
+      path.startsWith(`${NATIVE_LIBRARY_HEADS}/`) ? new Error('Documents are read-only') : undefined;
+
+    const recoveryCall = syncNativeLibrary();
+    const joiningCall = syncNativeLibrary();
+    expect(joiningCall).toBe(recoveryCall);
+    const failure = await recoveryCall.catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(LibraryMirrorPublicationError);
+    expect(failure).toMatchObject({
+      recoveryComplete: true,
+      mirrorPublication: 'failed',
+      restored: 0,
+      mirrored: false,
+      warning: expect.stringContaining('Documents are read-only'),
+    });
+    expect(fake.texts.get(NATIVE_LIBRARY_MANIFEST)).toBe(oldManifest);
+  });
+
+  it('resolves restored data as recovery-complete when refreshing its mirror fails', async () => {
+    const project: Project = {
+      id: 'restored-before-write', name: 'Recovered', createdAt: 1, updatedAt: 1, version: 1, aspect: '9:16', fps: 30,
+      background: { mode: 'blur', color: '#000000', blur: 0.6 }, main: [], overlays: [], texts: [], audios: [],
+    };
+    const manifest = await createLibraryManifest(
+      [{ kind: 'project', id: project.id, deleted: false, version: { clock: 1, actor: 'old' }, value: project }],
+      {},
+      { build: 'old', writer: 'old' },
+    );
+    fake.texts.set(NATIVE_LIBRARY_MANIFEST, JSON.stringify(manifest));
+    fake.persistentWriteError = (path) =>
+      path.startsWith(`${NATIVE_LIBRARY_HEADS}/`) ? new Error('Documents are read-only') : undefined;
+
+    await expect(syncNativeLibrary()).resolves.toMatchObject({
+      recoveryComplete: true,
+      mirrorPublication: 'failed',
+      restored: 1,
+      mirrored: false,
+      warning: expect.stringContaining('Documents are read-only'),
+    });
+    expect(fake.local.map((record) => record.id)).toEqual(['restored-before-write']);
+    expect(fake.texts.get(NATIVE_LIBRARY_MANIFEST)).toBe(JSON.stringify(manifest));
   });
 
   it('resumes legacy migration by charging only missing unique chunks', async () => {
@@ -1568,7 +1830,13 @@ describe('the chunked native recovery mirror', () => {
     fake.binary.set(spare, first);
     fake.permissionDenied.add(`${legacyChunks}/${firstDigest}.bin`);
 
-    await expect(syncNativeLibrary()).resolves.toMatchObject({ restored: 0, mirrored: true, skipped: 1 });
+    await expect(syncNativeLibrary()).resolves.toMatchObject({
+      recoveryComplete: false,
+      mirrorPublication: 'published',
+      restored: 0,
+      mirrored: true,
+      skipped: 1,
+    });
     const published = JSON.parse(fake.texts.get(NATIVE_LIBRARY_MANIFEST)!);
     expect(published.records[0].file.chunks[0].path).toBe(spare);
     expect(fake.binary.has(spare)).toBe(true);
@@ -1614,7 +1882,12 @@ describe('the chunked native recovery mirror', () => {
     fake.binary.set(repairedChunk, new Uint8Array([1, 2, 3, 4]));
     fake.mtimes.set(repairedChunk, 2000);
 
-    await expect(syncNativeLibrary()).resolves.toMatchObject({ mirrored: true, records: 1 });
+    await expect(syncNativeLibrary()).resolves.toMatchObject({
+      recoveryComplete: false,
+      mirrorPublication: 'published',
+      mirrored: true,
+      records: 1,
+    });
     expect(fake.binary.has(repairedChunk)).toBe(true);
   });
 
@@ -1647,9 +1920,18 @@ describe('the chunked native recovery mirror', () => {
       fake.local = [localProject('current')];
       fake.texts.set(path, JSON.stringify(await createLibraryManifest([localProject('older')], {}, { build: 'old', writer: 'old' })));
       fake.permissionDenied.add(path);
-      await expect(syncNativeLibrary()).resolves.toMatchObject({ mirrored: true, records: 1 });
+      await expect(syncNativeLibrary()).resolves.toMatchObject({
+        recoveryComplete: false,
+        mirrorPublication: 'published',
+        mirrored: true,
+        records: 1,
+      });
       fake.permissionDenied.delete(path);
-      await expect(syncNativeLibrary()).resolves.toMatchObject({ restored: 1 });
+      await expect(syncNativeLibrary()).resolves.toMatchObject({
+        recoveryComplete: true,
+        mirrorPublication: 'published',
+        restored: 1,
+      });
       expect(fake.local.map((record) => record.id)).toEqual(expect.arrayContaining(['current', 'older']));
       expect(JSON.parse(fake.texts.get(NATIVE_LIBRARY_MANIFEST)!).records.map((record: { id: string }) => record.id))
         .toEqual(expect.arrayContaining(['current', 'older']));
@@ -1838,9 +2120,20 @@ describe('the chunked native recovery mirror', () => {
     fake.binary.set(path, bytes);
     fake.local = [localProject('current')];
     fake.permissionDenied.add(path);
-    await expect(syncNativeLibrary()).resolves.toMatchObject({ mirrored: true, records: 1 });
+    await expect(syncNativeLibrary()).resolves.toMatchObject({
+      recoveryComplete: false,
+      mirrorPublication: 'published',
+      mirrored: true,
+      records: 1,
+    });
     fake.permissionDenied.delete(path);
-    await expect(syncNativeLibrary()).resolves.toMatchObject({ restored: 1, mirrored: true, records: 2 });
+    await expect(syncNativeLibrary()).resolves.toMatchObject({
+      recoveryComplete: true,
+      mirrorPublication: 'published',
+      restored: 1,
+      mirrored: true,
+      records: 2,
+    });
     expect(JSON.parse(fake.texts.get(NATIVE_LIBRARY_MANIFEST)!).records.map((record: { id: string }) => record.id))
       .toEqual(expect.arrayContaining(['current', 'backup']));
     fake.rangeReads = 0;
@@ -1892,6 +2185,10 @@ describe('the chunked native recovery mirror', () => {
     } else fake.texts.set(head, '{not json');
     const result = await syncNativeLibrary();
     expect(result.mirrored).toBe(publishes);
+    if (!publishes) {
+      expect(result.recoveryComplete).toBe(false);
+      expect(result.mirrorPublication).toBe('not-attempted');
+    }
     expect(result.permissionRequired).toBeUndefined();
     if (label.startsWith('damaged')) expect(result.warning).toContain('damaged');
     expect(fake.merged.map((record) => record.id)).toContain('alias');
@@ -1910,7 +2207,12 @@ describe('the chunked native recovery mirror', () => {
     fake.permissionDenied.add(path);
     const record = { kind: 'media' as const, id: 'denied', deleted: false as const, version: { clock: 1, actor: 'old' }, value: { id: 'denied', name: 'clip.mp4', kind: 'video' as const, mime: 'video/mp4', size: 4, duration: 1, width: 720, height: 1280, hasAudio: true, canDecodeVideo: true, canDecodeAudio: true, createdAt: 1 }, file: { size: 4, type: 'video/mp4', chunks: [{ path, size: 4, sha256: digest }] } };
     fake.texts.set(NATIVE_LIBRARY_MANIFEST, JSON.stringify(await createLibraryManifest([record], {}, { build: 'old', writer: 'old' })));
-    await expect(syncNativeLibrary()).resolves.toMatchObject({ mirrored: true, skipped: 1 });
+    await expect(syncNativeLibrary()).resolves.toMatchObject({
+      recoveryComplete: false,
+      mirrorPublication: 'published',
+      mirrored: true,
+      skipped: 1,
+    });
     expect(fake.binary.has(path)).toBe(true);
     expect(fake.binary.has(unused)).toBe(false);
   });

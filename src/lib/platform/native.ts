@@ -394,6 +394,33 @@ export async function nativeSave(blob: Blob, name: string, opts?: WriteOptions):
   return `Documents/${NATIVE_STORAGE_ROOT}/${name}`;
 }
 
+/** Publishes a completed Documents archive only after its temporary write has finished. */
+export async function nativeSaveAtomic(blob: Blob, name: string, opts: WriteOptions = {}): Promise<string> {
+  const { Filesystem, Directory } = await import('@capacitor/filesystem');
+  const path = `${NATIVE_STORAGE_ROOT}/${name}`;
+  const temp = `${path}.writing`;
+  try {
+    await nativeWriteFile(blob, temp, opts);
+    throwIfAborted(opts.signal);
+    await Filesystem.rename({ from: temp, to: path, directory: Directory.Documents });
+    try {
+      await indexNativeFile(path);
+    } catch (error) {
+      try {
+        const info = await nativeFileInfo(path);
+        if (!info || info.size !== blob.size) throw error;
+        if (info.size > 0 && (await nativeReadRange(path, 0, 1)).byteLength !== 1) throw error;
+      } catch {
+        throw error;
+      }
+    }
+  } catch (error) {
+    await Filesystem.deleteFile({ path: temp, directory: Directory.Documents }).catch(() => undefined);
+    throw error;
+  }
+  return `Documents/${path}`;
+}
+
 /** Whether Documents/ReelForge/<name> is already there, so a save can pick another name instead of replacing it. */
 export async function nativeSavedFileExists(name: string): Promise<boolean> {
   const { Filesystem, Directory } = await import('@capacitor/filesystem');

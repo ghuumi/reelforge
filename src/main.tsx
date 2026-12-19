@@ -50,6 +50,7 @@ import './styles.css';
 import { App } from './App';
 import { useApp } from './state/app';
 import { restoreBrowseConnection } from './lib/cloud/authentication/cloudAccess';
+import { startAutomaticBackupScheduler } from './lib/backup/autoBackup';
 import { trackKeyboard } from './lib/platform/device';
 import { startNativeLibraryMirror } from './lib/library/libraryMirror';
 import { isNativeApp } from './lib/shared/util';
@@ -59,7 +60,9 @@ import { toast } from './state/editor/store';
 initTheme();
 trackKeyboard();
 startNativeLibraryMirror();
-void restoreBrowseConnection().catch(() => toast('Could not restore the cloud connection. Open Settings and sign in again.', 'error'));
+void restoreBrowseConnection()
+  .catch(() => toast('Could not restore the cloud connection. Open Settings and sign in again.', 'error'))
+  .finally(() => { startAutomaticBackupScheduler(); });
 
 // The Android app updates by installing a new APK, so it doesn't use the offline service worker.
 const updateSW = isNativeApp()

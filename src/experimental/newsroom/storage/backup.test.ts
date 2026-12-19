@@ -220,7 +220,8 @@ describe('backing up the Newsroom', () => {
     expect((await backUp(o)).summary.extras[2]).toEqual({ label: 'Newsroom takes', count: 3 });
 
     const vanishing: BackupExtra = { ...o.backup, file: async (id) => (id === 'b' ? undefined : o.backup.file(id)) };
-    const { blob } = await backUp(o, true, vanishing);
+    const { blob, summary } = await backUp(o, true, vanishing);
+    expect(summary.missing).toBe(1);
     await empty(o);
     const to = await open();
     const restored = await restore(to, blob);
