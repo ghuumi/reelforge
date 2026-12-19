@@ -3,9 +3,9 @@ import { BUILD_ID } from '../build';
 import { appStore } from '../backup/backupStore';
 import {
   isAsset,
-  isClipMeta,
   isFolder,
   isProject,
+  normalizeClipMeta,
   normalizeProjectMakeup,
   SETTING_KEYS,
   type BlobRef,
@@ -63,7 +63,7 @@ import {
 
 const MIRRORED_REVISION_KEY = 'rf-library-mirror-revision-v2';
 const IMPORTED_SNAPSHOT_KEY = 'rf-library-imported-snapshot-v2';
-const IMPORTED_LEGACY_FILE_KEY = 'rf-library-imported-legacy-file-v2';
+const IMPORTED_LEGACY_FILE_KEY = 'rf-library-imported-legacy-file-v3';
 const DENIED_SINCE_KEY = 'rf-library-denied-since-v2';
 const LEGACY_INDEX_MAX_BYTES = 64 * 1024 * 1024;
 const LEGACY_HEAD = 12;
@@ -602,7 +602,7 @@ async function snapshotRecord(
     id: record.id,
     version: record.version,
     deleted: false,
-    value: record.value,
+    value: normalizeClipMeta(record.value) ?? record.value,
     file: reuseFile ? priorClip.file : await planBlobReference(record.blob, options, pending),
     poster:
       record.poster === null
@@ -821,6 +821,7 @@ async function migrateLegacyRecovery(options: LibrarySyncOptions, represented: R
   if (!raw || typeof raw.app !== 'string' || !['reelforge', 'reelly', 'reelly?'].includes(raw.app.toLowerCase()) || !Array.isArray(raw.projects) || !Array.isArray(raw.folders)) {
     throw new Error('The previous recovery index is not a Reelly? backup.');
   }
+  if (raw.format !== format) throw new Error('The previous recovery format is not supported.');
   const records: LibrarySnapshotRecord[] = [];
   const planned = new Map<string, LegacyPlannedChunk>();
   for (const value of raw.projects) {
@@ -855,14 +856,17 @@ async function migrateLegacyRecovery(options: LibrarySyncOptions, represented: R
   }
   if (Array.isArray(raw.clips)) {
     for (const entry of raw.clips) {
+      const meta = typeof entry === 'object' && entry !== null
+        ? normalizeClipMeta((entry as { meta?: unknown }).meta)
+        : null;
       if (
         typeof entry === 'object' &&
         entry !== null &&
-        isClipMeta((entry as { meta?: unknown }).meta) &&
+        meta &&
         legacyRef((entry as { file?: unknown }).file, dataEnd) &&
         ((entry as { poster?: unknown }).poster === null || legacyRef((entry as { poster?: unknown }).poster, dataEnd))
       ) {
-        const { meta, file, poster } = entry as { meta: NonNullable<typeof entry.meta>; file: BlobRef; poster: BlobRef | null };
+        const { file, poster } = entry as { file: BlobRef; poster: BlobRef | null };
         if (represented.has(libraryRecordKey('clip', meta.id))) continue;
         records.push({
           kind: 'clip',
