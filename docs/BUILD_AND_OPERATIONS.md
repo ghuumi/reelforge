@@ -258,7 +258,8 @@ installs the candidate with `adb install -r`, and verifies the retained records.
 It then clears only the WebView origin storage and verifies that the chunked
 recovery directory restores the same project and files. Finally a fresh Stable
 install uses Android's folder picker to grant access to `Documents/ReelForge`
-and recover Experimental's copy. The test compares both files byte for byte,
+and recover Experimental's copy. The test checks Stable's new recovery copy,
+restarts Stable, compares both files byte for byte, finds the clip in the library,
 opens the project from Home and checks that the preview shows the green frame
 after the trim, not the red lead-in of `scripts/upgrade.webm`. Use a disposable
 emulator only: this test uninstalls its baseline package. Every DevTools wait in

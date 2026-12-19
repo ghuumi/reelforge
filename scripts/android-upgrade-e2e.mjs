@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import sharp from 'sharp';
 
 // Two seconds of VP8, red until 0.5 s and green after. A correctly trimmed project opens on green.
 const video = readFileSync(new URL('./upgrade.webm', import.meta.url)).toString('base64');
@@ -190,6 +191,10 @@ class App {
     return (await this.#connection()).send(method, params);
   }
 
+  screenshot() {
+    return execFileSync('adb', ['exec-out', 'screencap', '-p'], { maxBuffer: 16 * 1024 * 1024, timeout: CONNECT_TIMEOUT_MS });
+  }
+
   /** Launches the app and waits for its Home screen. */
   async start() {
     const launched = adbQuiet('shell', 'monkey', '-p', this.packageName, '-c', 'android.intent.category.LAUNCHER', '1');
@@ -361,14 +366,16 @@ export async function requireState(app, label) {
 
 async function verifyRecoveryFiles(app) {
   return retry('package-owned recovery snapshot', () => {
-    const manifest = adbQuiet('shell', 'test', '-f', `/sdcard/Documents/${app.recoveryPath}/manifest.json`);
-    const chunks = adbQuiet(
-      'shell',
-      'sh',
-      '-c',
-      `find /sdcard/Documents/${app.recoveryPath}/chunks -type f -name '*.bin' 2>/dev/null | head -n 1`,
-    );
-    return manifest.ok && chunks.ok && chunks.output ? true : false;
+    const manifest = adb('shell', 'cat', `/sdcard/Documents/${app.recoveryPath}/manifest.json`);
+    const { records } = JSON.parse(manifest);
+    return ['project', 'media', 'clip'].every(kind => {
+      const record = records.find(entry => entry.id === `upgrade-e2e-${kind}` && !entry.deleted);
+      if (!record || kind === 'project') return !!record;
+      const chunk = record.file.chunks[0];
+      if (!/^[a-f0-9]{64}$/.test(chunk?.sha256)) return false;
+      const path = `${app.recoveryPath}/chunks/${chunk.sha256}.bin`;
+      return chunk.path === path && adbQuiet('shell', 'test', '-s', `/sdcard/Documents/${path}`).ok;
+    });
   }, 90_000);
 }
 
@@ -387,12 +394,19 @@ export async function openRecoveredVideo(app) {
     row?.click();
     return !!row;
   })()`));
-  return retry('Green frame at the edited in-point', () => app.evaluate(`(() => {
-    const canvas = document.querySelector('.editor canvas[aria-label="Video preview"]');
-    if (!canvas?.width || !canvas.height) return false;
-    const rgb = Array.from(canvas.getContext('2d').getImageData(canvas.width / 2, canvas.height / 2, 1, 1).data);
-    return rgb[0] < 50 && rgb[1] > 200 && rgb[2] < 50 ? rgb : false;
-  })()`));
+  // The WebGL preview discards its drawing buffer after presenting. Sample what the user actually sees.
+  return retry('Green frame at the edited in-point', async () => {
+    const point = await app.evaluate(`(() => {
+      const box = document.querySelector('.editor canvas[aria-label="Video preview"]')?.getBoundingClientRect();
+      if (!box?.width || !box.height) return null;
+      return { left: Math.round((box.x + box.width / 2) * devicePixelRatio),
+        top: Math.round((box.y + box.height / 2) * devicePixelRatio) };
+    })()`);
+    if (!point) return false;
+    const rgb = await sharp(await app.screenshot()).extract({ ...point, width: 1, height: 1 }).removeAlpha().raw().toBuffer();
+    if (rgb[0] >= 50 || rgb[1] <= 200 || rgb[2] >= 50) throw new Error(`Preview at ${JSON.stringify(point)} was RGB ${[...rgb]}.`);
+    return [...rgb];
+  });
 }
 
 // Exercise DocumentsUI on the English API 35 emulator, not a synthetic URI or a mocked plugin.
@@ -428,8 +442,16 @@ async function verifyFolderRecovery(stableApk) {
       .every(label => document.body.innerText.includes(label))`));
     await clickButton(stable, 'Done');
     const recovered = await requireState(stable, 'Stable after picking the Experimental recovery folder');
+    await verifyRecoveryFiles(stable);
+    stable.disconnect();
+    adb('shell', 'am', 'force-stop', stable.packageName);
+    await stable.start();
+    const reopened = await requireState(stable, 'Recovered files after restarting Stable');
+    await clickButton(stable, 'Clips');
+    await retry('Saved clip in the library', () => stable.evaluate(`document.querySelector('.project-open b')?.innerText === 'Saved clip'`));
+    await clickButton(stable, 'Projects');
     const preview = await openRecoveredVideo(stable);
-    console.log(JSON.stringify({ package: stable.packageName, before, recovered, preview }));
+    console.log(JSON.stringify({ package: stable.packageName, before, recovered, reopened, preview }));
   } catch (error) {
     console.error(await stable.evaluate('document.body.innerText.slice(-1500)').catch(String), stable.logs());
     throw error;
