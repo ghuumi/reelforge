@@ -4,7 +4,7 @@
  * selected work into the editor or clip studio.
  */
 import { Clapperboard, Cloud, Copy, EllipsisVertical, Film, FolderInput, Pencil, Plus, RefreshCw, Scissors, ShieldCheck, Smartphone, Sparkles, Trash, TriangleAlert, Video, X } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { experimental } from '@experimental';
 import type { ClipFolder, LibraryAssetKind, Project } from '../../types';
 import { answerReminder, reminderForThisLaunch, subscribeBackupChanges } from '../../lib/backup/backupReminder';
@@ -14,6 +14,7 @@ import { LIBRARY_SYNC_ERROR_EVENT, LIBRARY_SYNC_PROGRESS_EVENT, syncNativeLibrar
 import type { LibrarySyncProgress } from '../../lib/library/libraryMirror';
 import { LIBRARY_CHANGED_EVENT } from '../../lib/library/librarySnapshot';
 import { isCurrentMovedWebOrigin } from '../../lib/legacy/legacy';
+import { hasLegacyMoveConsumer, openLegacyMovePage, pendingLegacyMove, subscribeLegacyMove } from '../../lib/legacy/legacyMove';
 import { projectDuration } from '../../lib/editor/layout';
 import { ensureThumbs, getThumbStrip, mediaEvents } from '../../lib/media';
 import { requestNativeDocumentsPermission } from '../../lib/platform/native';
@@ -61,7 +62,8 @@ export function Home() {
   const [folders, setFolders] = useState<ClipFolder[]>([]);
   const [tab, setTab] = useState<Tab>(initialTab);
   const [projectFolder, setProjectFolder] = useState('all');
-  const [backupOpen, setBackupOpen] = useState(false);
+  // 'recover': the sheet opens straight into the Android folder recovery.
+  const [backupOpen, setBackupOpen] = useState<boolean | 'recover'>(false);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [makeupOpen, setMakeupOpen] = useState(false);
   const [remind, setRemind] = useState(false);
@@ -71,6 +73,12 @@ export function Home() {
   const [allowingRecovery, setAllowingRecovery] = useState(false);
   // Bumped when a durable recovery merge may have changed clips/folders already mounted.
   const [restores, setRestores] = useState(0);
+  const movedBackup = useSyncExternalStore(subscribeLegacyMove, pendingLegacyMove, () => null);
+
+  // A backup sent from ReelForge's old address opens the restore preview, unless a backup sheet is already taking it.
+  useEffect(() => {
+    if (movedBackup && pendingLegacyMove() && !hasLegacyMoveConsumer()) setBackupOpen(true);
+  }, [movedBackup]);
 
   /** Persists a tab choice only for this browser session and updates the rendered pane. */
   const pickTab = (t: Tab) => {
@@ -281,8 +289,9 @@ export function Home() {
             {recoveryAccessWarning ? (
               <>
                 <b>Recovery copy is inaccessible</b>
-                <p>{recoveryAccessWarning} Keep the files in Documents/ReelForge safe; restoring a backup does not fix access to them.</p>
-                <button className="secondary-btn" onClick={() => setBackupOpen(true)}>Back up and restore</button>
+                <p>{recoveryAccessWarning} Keep the files in Documents/ReelForge safe. Recover from the folder and choose Documents, then ReelForge, to bring their projects into this install.</p>
+                <button className="secondary-btn" onClick={() => setBackupOpen('recover')}>Recover from the folder</button>
+                <button className="text-btn" onClick={() => setBackupOpen(true)}>Back up and restore</button>
               </>
             ) : (
               <>
@@ -396,7 +405,10 @@ export function Home() {
                   : 'Move a project here from its options, or choose All to see the rest of your projects.'}
               </span>
               {projects.length === 0 && isCurrentMovedWebOrigin() && (
-                <button className="text-btn accent" onClick={() => setBackupOpen(true)}>Bring back files from ReelForge</button>
+                <button className="text-btn accent" onClick={() => openLegacyMovePage() || setBackupOpen(true)}>Bring back projects from ReelForge</button>
+              )}
+              {projects.length === 0 && isNativeApp() && (
+                <button className="text-btn accent" onClick={() => setBackupOpen('recover')}>Find projects from older versions</button>
               )}
             </div>
           )}
@@ -415,6 +427,7 @@ export function Home() {
 
       {backupOpen && (
         <BackupSheet
+          recoverOnOpen={backupOpen === 'recover'}
           onClose={() => setBackupOpen(false)}
           onRestored={() => {
             refresh();

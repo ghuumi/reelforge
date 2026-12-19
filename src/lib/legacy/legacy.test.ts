@@ -1,9 +1,11 @@
 import 'fake-indexeddb/auto';
 import { runInNewContext } from 'node:vm';
 import { openDB } from 'idb';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import legacyExport from './legacyExport.js?raw';
+import legacyMovePage from './legacyMovePage.js?raw';
 import { CURRENT_WEB_ORIGIN, isMovedWebOrigin, LEGACY_WEB_ORIGIN, LEGACY_WEB_URL } from './legacy';
+import { installLegacyMoveReceiver, readLegacyMoveMessage, takeLegacyMove } from './legacyMove';
 import { newProject } from '../editor/defaults';
 import { openBackup } from '../backup/backup';
 import { CLOUD_STORAGE_KEY } from '../cloud/storage/cloudStorage';
@@ -126,5 +128,152 @@ describe('legacy browser origin migration', () => {
     expect(opened.index.projects).toEqual([]);
     expect(opened.index.media).toEqual([]);
     expect(await indexedDB.databases()).not.toContainEqual(expect.objectContaining({ name: 'reelforge' }));
+  });
+});
+
+/** Just enough DOM for the standalone move page. */
+class FakeNode {
+  children: FakeNode[] = [];
+  attributes: Record<string, string> = {};
+  private text = '';
+  private listeners: (() => void)[] = [];
+  constructor(readonly tag: string) {}
+  get textContent(): string {
+    return this.text + this.children.map((child) => child.textContent).join('');
+  }
+  set textContent(value: string) {
+    this.text = value;
+  }
+  append(...nodes: FakeNode[]) { this.children.push(...nodes); }
+  replaceChildren(...nodes: FakeNode[]) { this.children = nodes; }
+  setAttribute(name: string, value: string) { this.attributes[name] = value; }
+  addEventListener(_type: string, listener: () => void) { this.listeners.push(listener); }
+  click() { for (const listener of this.listeners) listener(); }
+  remove() {}
+  focus() {}
+  find(tag: string, text: string): FakeNode | undefined {
+    if (this.tag === tag && this.textContent === text) return this;
+    for (const child of this.children) {
+      const found = child.find(tag, text);
+      if (found) return found;
+    }
+    return undefined;
+  }
+}
+
+const peer = () => ({ closed: false, postMessage: vi.fn() });
+const ready = { protocol: 'reelforge-move', version: 1, kind: 'ready' };
+
+function movePage(options: { opener?: ReturnType<typeof peer> | null; open?: () => unknown } = {}) {
+  const body = new FakeNode('body');
+  const timers: (() => void)[] = [];
+  const listeners: ((event: { origin: string; source: unknown; data: unknown }) => void)[] = [];
+  const context: Record<string, unknown> = {
+    indexedDB, Blob, URL, TextEncoder, console: { info() {}, warn() {}, error() {} },
+    localStorage: memory(), sessionStorage: memory(), REELFORGE_LEGACY_AUTO: false,
+    setTimeout: (run: () => void) => timers.push(run), clearTimeout() {},
+    document: { head: new FakeNode('head'), body, createElement: (tag: string) => new FakeNode(tag), createTextNode: (text: string) => Object.assign(new FakeNode('#text'), { textContent: text }) },
+    opener: options.opener ?? null,
+    open: vi.fn(options.open ?? (() => null)),
+    close: vi.fn(),
+    addEventListener: (_type: string, listener: (typeof listeners)[number]) => listeners.push(listener),
+  };
+  context.window = context;
+  runInNewContext(legacyExport, context);
+  runInNewContext(legacyMovePage, context);
+  return {
+    context,
+    root: body.children.find((node) => node.tag === 'main')!,
+    loaded: context.reelforgeMoveLoaded as Promise<void>,
+    message: (source: unknown, data: unknown, origin = CURRENT_WEB_ORIGIN) => listeners.forEach((listener) => listener({ origin, source, data })),
+    runTimers: () => timers.splice(0).forEach((run) => run()),
+  };
+}
+
+describe('move page at the old origin', () => {
+  it('sends old-origin data to the Reelly? window that opened it, as a backup the receiver accepts', async () => {
+    const project = await seed();
+    const app = peer();
+    const page = movePage({ opener: app });
+    expect(app.postMessage).toHaveBeenCalledWith({ protocol: 'reelforge-move', version: 1, kind: 'hello' }, CURRENT_WEB_ORIGIN);
+    page.message(app, ready);
+    await page.loaded;
+    expect(page.root.textContent).toContain('1 project');
+    expect(page.root.textContent).toContain('2 videos, photos and audio files');
+
+    page.root.find('button', 'Move them to Reelly?')!.click();
+    const [data, target] = app.postMessage.mock.calls.at(-1)!;
+    expect(target).toBe(CURRENT_WEB_ORIGIN);
+    const received = readLegacyMoveMessage(LEGACY_WEB_ORIGIN, data);
+    expect(received?.kind).toBe('backup');
+    const opened = await openBackup((received as { file: File }).file);
+    expect(opened.index.projects).toEqual([project]);
+
+    page.message(app, { ...ready, kind: 'received' });
+    expect(page.root.textContent).toContain('Sent to Reelly?');
+    page.runTimers();
+    expect(page.context.close).toHaveBeenCalled();
+  });
+
+  it('opens Reelly? itself, sends only to the window it opened, and offers a download when nothing answers', async () => {
+    await seed();
+    const app = peer();
+    const stranger = peer();
+    const page = movePage({ open: () => app });
+    await page.loaded;
+    page.root.find('button', 'Move them to Reelly?')!.click();
+    expect(page.context.open).toHaveBeenCalledWith('https://ghuumi.github.io/reelforge/', '_blank');
+
+    page.message(stranger, ready);
+    page.message(app, ready, 'https://example.com');
+    expect(stranger.postMessage).not.toHaveBeenCalled();
+    expect(app.postMessage).not.toHaveBeenCalled();
+
+    page.message(app, ready);
+    expect(app.postMessage).toHaveBeenCalledWith(expect.objectContaining({ kind: 'backup' }), CURRENT_WEB_ORIGIN);
+    page.runTimers();
+    expect(page.root.textContent).toContain('Reelly? didn’t answer');
+    expect(page.root.find('button', 'Download a backup file')).toBeDefined();
+  });
+
+  it('explains where to look when this browser has no ReelForge data', async () => {
+    const page = movePage();
+    await page.loaded;
+    expect(page.root.textContent).toContain('No ReelForge projects in this browser');
+    expect(page.root.find('button', 'Move them to Reelly?')).toBeUndefined();
+  });
+});
+
+describe('receiving a moved backup', () => {
+  const backup = (overrides: Record<string, unknown> = {}) => ({
+    protocol: 'reelforge-move', version: 1, kind: 'backup', backup: new Blob(['RFBACKUP']), name: 'old.rfbackup', ...overrides,
+  });
+
+  it('accepts only well-formed messages from the old origin', () => {
+    expect(readLegacyMoveMessage('https://example.com', backup())).toBeNull();
+    expect(readLegacyMoveMessage(CURRENT_WEB_ORIGIN, backup())).toBeNull();
+    expect(readLegacyMoveMessage(LEGACY_WEB_ORIGIN, backup({ version: 2 }))).toBeNull();
+    expect(readLegacyMoveMessage(LEGACY_WEB_ORIGIN, backup({ backup: new Blob([]) }))).toBeNull();
+    expect(readLegacyMoveMessage(LEGACY_WEB_ORIGIN, backup({ backup: 'not a file' }))).toBeNull();
+    const named = readLegacyMoveMessage(LEGACY_WEB_ORIGIN, backup({ name: '../<evil>' }));
+    expect(named?.kind === 'backup' && named.file.name).toBe('..evil.rfbackup');
+  });
+
+  it('tells the move page it is ready, keeps one received file and acknowledges it', () => {
+    const listeners: ((event: MessageEvent) => void)[] = [];
+    const opener = peer();
+    const target = { opener, addEventListener: (_: string, listener: (event: MessageEvent) => void) => listeners.push(listener), removeEventListener: vi.fn() };
+    const stop = installLegacyMoveReceiver(target as unknown as Window);
+    expect(opener.postMessage).toHaveBeenCalledWith({ protocol: 'reelforge-move', version: 1, kind: 'ready' }, LEGACY_WEB_ORIGIN);
+
+    const page = peer();
+    const send = (origin: string) => listeners.forEach((listener) => listener({ origin, source: page, data: backup() } as unknown as MessageEvent));
+    send('https://example.com');
+    expect(takeLegacyMove()).toBeNull();
+    send(LEGACY_WEB_ORIGIN);
+    expect(page.postMessage).toHaveBeenCalledWith({ protocol: 'reelforge-move', version: 1, kind: 'received' }, LEGACY_WEB_ORIGIN);
+    expect(takeLegacyMove()?.name).toBe('old.rfbackup');
+    expect(takeLegacyMove()).toBeNull();
+    stop();
   });
 });

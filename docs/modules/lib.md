@@ -70,7 +70,9 @@ describes how those contracts cooperate.
   module in turn.
 - **`cloud/authentication/connectionSettings.ts`** — public setup whitelists for direct Microsoft and shared-library connections; it strips tokens and extra fields, preserves opt-in sign-in choices, and never exports shared-server trust or SAS credentials.
 - **`cloud/authentication/cloudAccess.ts`** — chooses between direct Azure and the shared catalog. The legacy direct connection wins by default when present; an explicit `rf-cloud-browse-source` selection can switch to the shared library without deleting either connection.
-- **`legacy/legacyExport.js`** — standalone browser-origin exporter. It reads the old `reelforge` IndexedDB without creating an absent database, writes the existing backup format, includes optional Newsroom data, and never exports SAS unless explicitly requested.
+- **`legacy/legacyExport.js`** — standalone browser-origin exporter. It reads the old `reelforge` IndexedDB without creating an absent database, writes the existing backup format, includes optional Newsroom data, reports counts through `onSummary`, and never exports SAS unless explicitly requested.
+- **`legacy/legacyMovePage.js`** — standalone move page for the old origin, built into the `GhuumiRuma/ghuumiruma.github.io` site by `scripts/build-legacy-site.mjs`. It runs `legacyExport.js`, shows what the browser kept, and posts the backup to Reelly? or downloads it.
+- **`legacy/legacyMove.ts`** — Reelly?'s side of that hand-off: `installLegacyMoveReceiver` (moved web origin only) accepts `reelforge-move` messages from the old origin alone, answers `ready`/`received`, and keeps the received file for `BackupSheet`, which opens it in the restore preview like a picked file. `openLegacyMovePage` opens the page with an opener link.
 - **`cloud/storage/cloudStorage.ts`** — `AzureBlobConnection` discriminates Microsoft and SAS
   connections; validates container URLs, tests access with a `GET` and uploads
   cancellable block blobs. `discoverStorageTenant` reads the directory from the
@@ -413,7 +415,7 @@ record, even when its hash is recomputed and its logical version is newer.
 Stable and Experimental intentionally
 do not read each other's current package directory: Android 11+ scoped
 `Directory.Documents` does not guarantee that access. Transfer between those
-apps uses an explicit backup. The earlier package-shared manifest and single-file
+apps uses folder recovery (below) or an explicit backup. The earlier package-shared manifest and single-file
 `ReelForge-library.rfbackup` is migrated through bounded byte ranges. Normal
 v2 reads use Capacitor Filesystem; the tiny `ReelForgeLibrary`
 plugin supplies a 64-bit offset only when a legacy file is beyond the
@@ -442,6 +444,29 @@ outcomes); when records were restored, the sync resolves with
 the same separated status and warning. Since concurrent callers share the
 same in-flight promise, this typed error is consistent for callers joining
 either a recovery- or scheduler-started sync.
+
+### Folder recovery
+
+`library/folderRecovery.ts` reaches the recovery copies the mirror can't:
+another edition's, the historical alias's, or this package's own after an
+uninstall and reinstall. On Android 11+ those files are denied to
+`Directory.Documents`, but the user can grant a folder tree through the Storage
+Access Framework. `ReelForgeFolder.pick` opens the system folder picker at
+`Documents/ReelForge`, `list` walks the granted tree (at most 20,000 entries,
+8 levels deep) and `readRange` reads at most 3 MiB per call, so nothing large
+crosses the bridge at once. Every folder holding a `manifest*.json` or a
+`heads` directory is one source. Its manifests and heads are parsed with
+`parseForeignLibraryManifest`, which checks their integrity like the mirror
+does, and the newest version of each record across all sources wins. Only
+records whose key is absent locally are added, through
+`mergeLocalLibraryRecord`; tombstones are not applied and the recovery copies'
+settings are ignored. Each chunk is checked against its digest, trying the
+`-1`…`-N` spares, and blobs are assembled by `library/recoveryBlob.ts`,
+through OPFS when available. A record whose chunks are missing or damaged is
+counted as unavailable and the rest continue. `.rfbackup` files found in the
+tree are listed, newest first, for an explicit restore. The backup sheet runs
+it as **Recover from the ReelForge folder**, and Home opens the sheet straight
+into it from the inaccessible-recovery notice and the empty native library.
 
 ## Backup container and restore semantics
 

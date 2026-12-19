@@ -34,7 +34,7 @@ function ExperimentalSheet({ onClose }: { onClose: () => void }) {
     <Sheet title="Experimental features" onClose={onClose} tall closeIcon="x">
       <p className="note">
         This is Reelly? Experimental, where new features are tried before everyone gets them. It keeps its own active
-        project store and package-owned recovery copy below Documents/ReelForge/Library. Transfer from Stable with a saved or shared backup.
+        project store and package-owned recovery copy below Documents/ReelForge/Library. To bring projects over from Stable, use Back up and restore, then Recover from the ReelForge folder, or restore a saved backup.
       </p>
       {LISTED.length > 0 ? (
         <ul className="exp-features">

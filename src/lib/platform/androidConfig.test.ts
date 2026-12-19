@@ -116,14 +116,15 @@ describe('Android data origin', () => {
     expect(system).toContain('getContext().getPackageName()');
   });
 
-  it('can open only the matching historical public-alias install for a manual backup', () => {
+  it('can open only other known ReelForge and Reelly? editions, never itself, for a manual backup', () => {
     const manifest = read('android/app/src/main/AndroidManifest.xml');
     const system = read(`${JAVA_DIR}/ReelForgeSystemPlugin.java`);
-    expect(manifest).toContain('<package android:name="io.github.ghuumiruma.reelforge"');
-    expect(manifest).toContain('<package android:name="io.github.ghuumiruma.reelforge.experimental"');
-    expect(system).toContain('if ("io.github.monicariverawork.reelforge".equals(current)) return "io.github.ghuumiruma.reelforge"');
-    expect(system).toContain('if ("io.github.monicariverawork.reelforge.experimental".equals(current)) return "io.github.ghuumiruma.reelforge.experimental"');
-    expect(system).toContain('getLaunchIntentForPackage(legacy)');
+    for (const known of ['io.github.monicariverawork.reelforge', 'io.github.monicariverawork.reelforge.experimental', 'io.github.ghuumiruma.reelforge', 'io.github.ghuumiruma.reelforge.experimental']) {
+      expect(manifest).toContain(`<package android:name="${known}" />`);
+      expect(system).toContain(`"${known}",`);
+    }
+    expect(system).toContain('packageName.equals(getContext().getPackageName())) return null');
+    expect(system).toContain('if (known.equals(packageName)) return getContext().getPackageManager().getLaunchIntentForPackage(packageName)');
   });
 
   it('supports Documents access on Android 10 while retaining the old-storage prompt only on older Android', () => {

@@ -18,6 +18,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(ReelForgeLibraryPlugin.class);
         registerPlugin(ReelForgeHttpPlugin.class);
         registerPlugin(ReelForgeSystemPlugin.class);
+        registerPlugin(ReelForgeFolderPlugin.class);
         super.onCreate(savedInstanceState);
         if (bridge != null) {
             getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
