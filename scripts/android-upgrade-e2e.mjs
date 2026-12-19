@@ -1,7 +1,11 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+
+// Two seconds of VP8, red until 0.5 s and green after. A correctly trimmed project opens on green.
+const video = readFileSync(new URL('./upgrade.webm', import.meta.url)).toString('base64');
 
 /** How long one DevTools command may go unanswered before it counts as lost. */
 const CALL_TIMEOUT_MS = 20_000;
@@ -222,31 +226,29 @@ async function readState(app) {
       db.close();
       return { project: null, media: null, mediaName: null };
     }
-    const tx = db.transaction(['projects', 'media']);
-    const projectRequest = tx.objectStore('projects').get('upgrade-e2e-project');
-    const mediaRequest = tx.objectStore('media').get('upgrade-e2e-media');
-    const done = new Promise((resolve) => {
-      tx.oncomplete = resolve;
-      tx.onerror = () => resolve();
-    });
-    const project = await new Promise((resolve, reject) => {
-      const request = projectRequest;
+    const tx = db.transaction(['projects', 'media', 'clips']);
+    const get = (store, id) => new Promise((resolve, reject) => {
+      const request = tx.objectStore(store).get(id);
       request.onsuccess = () => resolve(request.result ?? null);
       request.onerror = () => reject(request.error);
     });
-    const media = await new Promise((resolve, reject) => {
-      const request = mediaRequest;
-      request.onsuccess = () => resolve(request.result ?? null);
-      request.onerror = () => reject(request.error);
-    });
-    const result = { project: project?.name ?? null, media: media?.blob?.size ?? null, mediaName: media?.asset?.name ?? null };
-    await done;
+    const [project, media, clip] = await Promise.all([
+      get('projects', 'upgrade-e2e-project'), get('media', 'upgrade-e2e-media'), get('clips', 'upgrade-e2e-clip')
+    ]);
     db.close();
-    return result;
+    const original = atob('${video}');
+    const intact = async (blob) => blob?.size === original.length &&
+      new Uint8Array(await blob.arrayBuffer()).every((byte, i) => byte === original.charCodeAt(i));
+    const item = project?.main[0];
+    return {
+      project: project?.name ?? null, media: media?.asset?.name ?? null, clip: clip?.meta?.name ?? null,
+      edited: item?.type === 'video' && item.mediaId === media?.asset.id && item.in === 0.8 && item.duration === 1,
+      mediaIntact: await intact(media?.blob), clipIntact: await intact(clip?.blob)
+    };
   })()`);
 }
 
-async function seedLegacyState(app) {
+export async function seedLegacyState(app) {
   // Every put replaces the same keys, so a write interrupted by a dropped socket is safe to repeat.
   await retry('legacy IndexedDB seed write', () => app.evaluate(`(async () => {
     const db = await new Promise((resolve, reject) => {
@@ -263,17 +265,29 @@ async function seedLegacyState(app) {
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error);
     });
-    const tx = db.transaction(['projects', 'media'], 'readwrite');
+    const blob = new Blob([Uint8Array.from(atob('${video}'), c => c.charCodeAt(0))], { type: 'video/webm' });
+    const properties = { kind: 'video', mime: blob.type, size: blob.size, duration: 2, width: 64, height: 64, createdAt: 1 };
+    const tx = db.transaction(['projects', 'media', 'clips'], 'readwrite');
     tx.objectStore('projects').put({
       id: 'upgrade-e2e-project',
       name: 'Android upgrade project',
       createdAt: 1,
       updatedAt: 2,
       version: 1,
-      aspect: '9:16',
+      aspect: '1:1',
       fps: 30,
       background: { mode: 'blur', color: '#000000', blur: 0.6 },
-      main: [],
+      main: [{
+        id: 'upgrade-e2e-item', type: 'video', mediaId: 'upgrade-e2e-media', start: 0, lane: 0,
+        in: 0.8, duration: 1, speed: 1, volume: 1, muted: false, fadeIn: 0, fadeOut: 0,
+        transform: { x: 0, y: 0, scale: 1, rotation: 0 }, opacity: 1, flipH: false, flipV: false,
+        fit: 'fit', crop: { l: 0, t: 0, r: 0, b: 0 }, filter: 'none', filterAmount: 1,
+        adjust: { brightness: 0, contrast: 0, saturation: 0, exposure: 0, temperature: 0, tint: 0,
+          highlights: 0, shadows: 0, fade: 0, vignette: 0, grain: 0, sharpen: 0 },
+        animIn: { type: 'none', duration: 0.5 }, animOut: { type: 'none', duration: 0.5 },
+        motion: 'none', keyframes: [], blend: 'normal', mask: { shape: 'none', radius: 0.18, feather: 0.01 },
+        chroma: { enabled: false, color: '#00ff00', similarity: 0.4, smoothness: 0.08 }
+      }],
       overlays: [],
       texts: [],
       audios: []
@@ -281,20 +295,19 @@ async function seedLegacyState(app) {
     tx.objectStore('media').put({
       asset: {
         id: 'upgrade-e2e-media',
-        name: 'upgrade.png',
-        kind: 'image',
-        mime: 'image/png',
-        size: 3,
-        duration: 0,
-        width: 1,
-        height: 1,
+        name: 'upgrade.webm',
+        ...properties,
         hasAudio: false,
-        canDecodeVideo: false,
-        canDecodeAudio: false,
-        createdAt: 1
+        canDecodeVideo: true,
+        canDecodeAudio: false
       },
-      blob: new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' })
+      blob
     }, 'upgrade-e2e-media');
+    tx.objectStore('clips').put({
+      meta: { ...properties, id: 'upgrade-e2e-clip', name: 'Saved clip', fileName: 'upgrade.webm',
+        start: 0, end: 2, folderId: null },
+      blob, poster: null
+    });
     await new Promise((resolve, reject) => {
       tx.oncomplete = resolve;
       tx.onerror = () => reject(tx.error);
@@ -305,11 +318,12 @@ async function seedLegacyState(app) {
   })()`));
 }
 
-async function requireState(app, label) {
+export async function requireState(app, label) {
   try {
     return await retry(label, async () => {
       const state = await readState(app);
-      return state.project === 'Android upgrade project' && state.media === 3 && state.mediaName === 'upgrade.png' ? state : false;
+      return state.project === 'Android upgrade project' && state.media === 'upgrade.webm' && state.clip === 'Saved clip' &&
+        state.edited && state.mediaIntact && state.clipIntact ? state : false;
     });
   } catch (error) {
     const deviceState = await readState(app).catch((readError) => ({ readError: String(readError) }));
@@ -358,6 +372,72 @@ async function verifyRecoveryFiles(app) {
   }, 90_000);
 }
 
+async function clickButton(app, label) {
+  await retry(label, () => app.evaluate(`(() => {
+    const button = Array.from(document.querySelectorAll('button')).find(b =>
+      !b.disabled && b.getClientRects().length && b.innerText.trim() === ${JSON.stringify(label)});
+    button?.click();
+    return !!button;
+  })()`));
+}
+
+export async function openRecoveredVideo(app) {
+  await retry('Opening the recovered project from Home', () => app.evaluate(`(() => {
+    const row = Array.from(document.querySelectorAll('.project-open')).find(b => b.innerText.includes('Android upgrade project'));
+    row?.click();
+    return !!row;
+  })()`));
+  return retry('Green frame at the edited in-point', () => app.evaluate(`(() => {
+    const canvas = document.querySelector('.editor canvas[aria-label="Video preview"]');
+    if (!canvas?.width || !canvas.height) return false;
+    const rgb = Array.from(canvas.getContext('2d').getImageData(canvas.width / 2, canvas.height / 2, 1, 1).data);
+    return rgb[0] < 50 && rgb[1] > 200 && rgb[2] < 50 ? rgb : false;
+  })()`));
+}
+
+// Exercise DocumentsUI on the English API 35 emulator, not a synthetic URI or a mocked plugin.
+async function tapPickerButton(label) {
+  const point = await retry(`DocumentsUI: ${label}`, () => {
+    adb('shell', 'uiautomator', 'dump', '/sdcard/recovery-picker.xml');
+    const xml = adb('shell', 'cat', '/sdcard/recovery-picker.xml');
+    const nodes = xml.match(/<node [^>]*>/g) ?? [];
+    const button = nodes.find(node => node.includes('.documentsui"') && node.includes('enabled="true"') &&
+      node.toLowerCase().includes(`text="${label.toLowerCase()}"`));
+    const bounds = button?.match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/);
+    if (!bounds || !xml.includes('ReelForge')) {
+      throw new Error(`Picker labels: ${nodes.map(node => node.match(/text="([^"]+)"/)?.[1]).filter(Boolean).join(', ')}`);
+    }
+    const [, left, top, right, bottom] = bounds.map(Number);
+    return [Math.floor((left + right) / 2), Math.floor((top + bottom) / 2)];
+  }, 30_000);
+  adb('shell', 'input', 'tap', ...point.map(String));
+  console.log(`DocumentsUI: ${label} for ReelForge`);
+}
+
+async function verifyFolderRecovery(stableApk) {
+  const stable = new App('io.github.monicariverawork.reelforge');
+  adb('install', stableApk);
+  try {
+    await stable.start();
+    const before = await readState(stable);
+    if (before.project || before.media || before.clip) throw new Error('Expected an empty Stable install before granting access.');
+    await clickButton(stable, 'Find projects from older versions');
+    await tapPickerButton('Use this folder');
+    await tapPickerButton('Allow');
+    await retry('Folder recovery summary', () => stable.evaluate(`['Projects brought back', 'Videos, photos and audio', 'Library clips']
+      .every(label => document.body.innerText.includes(label))`));
+    await clickButton(stable, 'Done');
+    const recovered = await requireState(stable, 'Stable after picking the Experimental recovery folder');
+    const preview = await openRecoveredVideo(stable);
+    console.log(JSON.stringify({ package: stable.packageName, before, recovered, preview }));
+  } catch (error) {
+    console.error(await stable.evaluate('document.body.innerText.slice(-1500)').catch(String), stable.logs());
+    throw error;
+  } finally {
+    stable.disconnect();
+  }
+}
+
 async function main(args) {
   const option = (name) => {
     const at = args.indexOf(`--${name}`);
@@ -365,17 +445,21 @@ async function main(args) {
   };
   const baseline = option('baseline');
   const candidate = option('candidate');
+  const stable = option('stable');
   const packageName = option('package') ?? 'io.github.monicariverawork.reelforge.experimental';
   if (!/^[A-Za-z0-9_.]+$/.test(packageName)) throw new Error(`The Android package name is invalid: ${packageName}`);
   const expectedVersionCode = option('candidate-version-code');
   if (!baseline || !candidate) {
     console.error(
-      'Usage: node scripts/android-upgrade-e2e.mjs --baseline path.apk --candidate path.apk [--package app.id] [--candidate-version-code number]',
+      'Usage: node scripts/android-upgrade-e2e.mjs --baseline path.apk --candidate path.apk [--stable path.apk] [--package app.id] [--candidate-version-code number]',
     );
     process.exitCode = 2;
     return;
   }
 
+  if (!['ro.boot.qemu', 'ro.kernel.qemu'].some(key => adb('shell', 'getprop', key) === '1')) {
+    throw new Error('Run this destructive test only on a disposable emulator.');
+  }
   const app = new App(packageName);
   try {
     console.log(`Installing legacy baseline: ${baseline}`);
@@ -420,6 +504,7 @@ async function main(args) {
     console.log(
       JSON.stringify({ package: packageName, installedVersion, installedVersionCode, retained, recovered, recoveryPath: app.recoveryPath }),
     );
+    if (stable) await verifyFolderRecovery(stable);
   } finally {
     app.disconnect();
   }
