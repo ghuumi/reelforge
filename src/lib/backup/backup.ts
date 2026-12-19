@@ -570,12 +570,24 @@ function isItem(v: unknown): boolean {
   return !USES_MEDIA.includes(v.type) || isId(v.mediaId);
 }
 
+/** Preserve unknown fields while normalized known values take precedence. */
+function mergeMakeupFields(source: unknown, normalized: unknown): unknown {
+  if (!isObj(source) || !isObj(normalized)) return normalized;
+  const merged: Record<string, unknown> = { ...source };
+  for (const [key, value] of Object.entries(normalized)) {
+    Object.defineProperty(merged, key, {
+      value: mergeMakeupFields(source[key], value), enumerable: true, writable: true, configurable: true,
+    });
+  }
+  return merged;
+}
+
 /** Migrates legacy makeup without changing the validated source used for integrity hashing. */
 export function normalizeProjectMakeup(project: Project): Project {
   const track = (items: Project['main']) => items.map((item) => {
     if ((item.type !== 'video' && item.type !== 'image') || item.makeup === undefined || isMakeup(item.makeup)) return item;
     const makeup = normalizeMakeup(item.makeup);
-    return makeup ? { ...item, makeup } : item;
+    return makeup ? { ...item, makeup: mergeMakeupFields(item.makeup, makeup) as typeof makeup } : item;
   });
   const main = track(project.main);
   const overlays = track(project.overlays);

@@ -22,6 +22,7 @@ import {
 } from './backup';
 import { CLOUD_STORAGE_KEY } from '../cloud/storage/cloudStorage';
 import { LIBRARY_SETTINGS_KEY, MICROSOFT_SETTINGS_KEY } from '../cloud/authentication/connectionSettings';
+import { normalizeMakeup } from '../magicMirror/magicMirror';
 import { AUTO_BACKUP_SETTINGS_KEY } from './autoBackupSettings';
 import type { ClipRecord } from '../db';
 import { audioItem, imageItem, newProject, textItem, videoItem } from '../editor/defaults';
@@ -401,6 +402,73 @@ describe('restoring a backup', () => {
     expect(migrated.main[0]).toMatchObject({ futureTracking: { enabled: true } });
     expect(migrated).toMatchObject({ futureCanvas: { depth: 32 } });
     expect(image.makeup).not.toHaveProperty('foundation');
+  });
+
+  it('preserves unknown nested makeup fields through backup restore and re-export', async () => {
+    const legacy = {
+      lips: { color: '#aa2244', amount: 0.7 },
+      blush: { color: '#ee7788', amount: 0.4, futurePigment: { blend: 'soft' } },
+      eyeshadow: { color: '#7755aa', amount: 0.3 },
+      futurePalette: { version: 2 },
+    };
+    const faceLook = {
+      kind: 'face-look',
+      version: 1,
+      futureRoot: { detail: 'keep' },
+      makeup: {
+        blush: { on: true, color: '#abc', opacity: 2, futureBrush: { grain: 0.4 } },
+        futureFeature: { on: true, futureSetting: 'keep' },
+        futureScalar: 7,
+        futureNull: null,
+      },
+      touchUp: {
+        smoothing: { on: true, amount: 0.4, futureTexture: 'keep' },
+        futureScalar: false,
+        futureNull: null,
+      },
+    };
+    const legacyImage = imageItem(asset('legacy-photo', 'image'));
+    legacyImage.makeup = legacy as unknown as NonNullable<typeof legacyImage.makeup>;
+    const faceLookImage = imageItem(asset('look-photo', 'image'));
+    faceLookImage.makeup = faceLook as unknown as NonNullable<typeof faceLookImage.makeup>;
+    const source = project('future-makeup', 'Future makeup', 1, (p) => p.main.push(legacyImage, faceLookImage));
+
+    const src = new FakeStore();
+    src.projects.set(source.id, source);
+    const opened = await openBackup((await backUp(src, false)).blob);
+    const dst = new FakeStore();
+    await restoreBackup(opened, dst);
+    const reopened = await openBackup((await backUp(dst, false)).blob);
+    const next = new FakeStore();
+    await restoreBackup(reopened, next);
+    const roundTripped = next.projects.get(source.id)!;
+
+    const [legacyItem, faceLookItem] = roundTripped.main;
+    if (legacyItem?.type !== 'image' || faceLookItem?.type !== 'image') throw new Error('Expected image items');
+    expect(legacyItem.makeup).toMatchObject({
+      futurePalette: { version: 2 },
+      blush: { futurePigment: { blend: 'soft' } },
+    });
+    expect(faceLookItem.makeup).toMatchObject({
+      futureRoot: { detail: 'keep' },
+      makeup: {
+        blush: { color: '#AABBCC', opacity: 1, futureBrush: { grain: 0.4 } },
+        futureFeature: { futureSetting: 'keep' },
+        futureScalar: 7,
+        futureNull: null,
+      },
+      touchUp: {
+        smoothing: { futureTexture: 'keep' },
+        futureScalar: false,
+        futureNull: null,
+      },
+    });
+    const runtimeLook = normalizeMakeup(faceLook);
+    expect(runtimeLook).not.toHaveProperty('futureRoot');
+    expect(runtimeLook).not.toHaveProperty('makeup.futureScalar');
+    expect(runtimeLook).not.toHaveProperty('makeup.futureNull');
+    expect(runtimeLook).not.toHaveProperty('touchUp.futureScalar');
+    expect(runtimeLook).not.toHaveProperty('touchUp.futureNull');
   });
 
   it('brings back projects, files, clips, folders and settings on an empty phone', async () => {
