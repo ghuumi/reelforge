@@ -16,6 +16,7 @@ vi.mock('react', async (original) => ({
       harness.slots[index] = typeof value === 'function' ? value(harness.slots[index]) : value;
     }];
   },
+  useSyncExternalStore: (_subscribe: unknown, read: () => unknown) => read(),
   useEffect: (effect: () => void) => {
     const index = harness.cursor++;
     if (!(index in harness.slots)) {
@@ -53,6 +54,7 @@ vi.mock('../../state/editor/store', async (original) => ({
 interface Props {
   children?: ReactNode;
   onClick?: () => void;
+  recoverOnOpen?: boolean;
 }
 let nodes: ReactElement<Props>[];
 function render() {
@@ -101,6 +103,9 @@ it('shows a startup warning and persistent guidance for inaccessible recovery fi
   expect(button('Back up and restore')).toBeDefined();
   expect(button('Allow recovery copy')).toBeUndefined();
   expect(nodes.some((node) => node.type === 'p' && Children.toArray(node.props.children).join('').includes('Keep the files'))).toBe(true);
+  button('Recover from the folder')!.props.onClick!();
+  render();
+  expect(nodes.find((node) => node.props.recoverOnOpen !== undefined)?.props.recoverOnOpen).toBe(true);
 });
 
 it('shows a warning returned after the permission request', async () => {

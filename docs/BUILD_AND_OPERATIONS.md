@@ -69,15 +69,27 @@ and to `privateOff.ts` second, so type-checking works with or without the clone.
 backward-compatibility guarantee rather than a cosmetic URL choice.
 
 The GitHub Pages host also moved from `ghuumiruma.github.io` to
-`ghuumi.github.io`. GitHub redirects the repository, but the former Pages URL
-currently returns 404 and its browser origin cannot be read by the new site.
-`src/lib/legacy/legacyExport.js` is a standalone DevTools export for that old
-origin; Vite emits it as `reelforge-legacy-export.js`. It makes the same
-`.rfbackup` format without fetching from the new origin, including all old
-media and optional Newsroom data. It never copies Microsoft tokens or shared
-server trust, and includes a saved SAS only when explicitly requested. The
-backup sheet asks separately before importing that SAS. An installed old PWA
-that still opens offline can instead export a normal backup there.
+`ghuumi.github.io` when the account was renamed, and browsers keep each
+origin's storage separately. The `GhuumiRuma` organization now holds the old
+name, and its Pages repository `GhuumiRuma/ghuumiruma.github.io` serves the
+move page built by `scripts/build-legacy-site.mjs` at `/`, `/reelforge/` and
+`404.html` (old deep links). The page inlines `legacyExport.js` and
+`legacyMovePage.js` behind a CSP that allows only their hashes, so the old
+origin runs no other code. It sits outside the `/reelforge/` scope too, so an
+old service worker still cached in a browser can't hide it there. It builds the
+usual `.rfbackup` in the old origin and hands it to
+`https://ghuumi.github.io/reelforge/` with `postMessage` (protocol
+`reelforge-move` v1). Whichever window opened the other first announces itself:
+the page sends `hello` to an opener, Reelly? answers `ready` (also sent to its
+own opener at start-up), the page posts `backup` (a Blob) and Reelly? replies
+`received`. Both sides name the other origin as the target and check the
+sender's origin. `src/lib/legacy/legacyMove.ts` receives the backup only on the
+moved origin and only opens the restore preview. If nothing answers, the page
+downloads the file instead. `legacyExport.js` is still emitted as
+`reelforge-legacy-export.js` for a manual DevTools export. Neither path copies
+Microsoft tokens or shared server trust; only the DevTools export can include a
+saved SAS, when explicitly requested, and the backup sheet asks separately
+before importing it.
 
 The Capacitor sync step copies `dist` into Android assets and updates generated
 plugin configuration. `android/app/src/main/.../MainActivity.java` forwards Android
@@ -104,14 +116,18 @@ per WebView actor, and `chunks/*.bin` holds content-addressed blobs of at most
 version per project/media/clip/folder plus deletion tombstones. Shared recovery
 files are additive only: missing records may be restored, but an external
 update or tombstone can never replace or delete an existing local record. A
-normal same-package update keeps access to its snapshot; Stable/Experimental
-transfers require an explicit backup restore.
+normal same-package update keeps access to its snapshot. Another package's folder,
+or this package's after a reinstall, is read only through explicit folder recovery:
+the user picks `Documents/ReelForge` with the Storage Access Framework
+(`ReelForgeFolder`), which grants read access to every file below it whichever
+package wrote it, and `library/folderRecovery.ts` adds the missing records.
 The short-lived `io.github.ghuumiruma.reelforge` and `.experimental` packages
 are read-only fallback sources for their matching current edition when their
 recovery directory is accessible. Alias chunks are copied into the current
 package before publishing, never referenced in place or deleted. Android also
-declares package visibility and can launch a still-installed matching alias from
-the backup sheet, so its older WebView data can be exported there manually.
+declares package visibility for all four Stable, Experimental and alias packages
+(`ReelForgeSystem.otherInstalls`/`openInstall`), so the backup sheet can open
+any other one still installed and its WebView data can be exported there.
 Capacitor's native byte-range API migrates the earlier
 `ReelForge-library.rfbackup` without loading the whole backup into the WebView.
 Mirror updates reuse version-matched chunks after integrity checking them once

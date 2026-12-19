@@ -4,7 +4,7 @@
  * cleanup or the operation settles; local save/share and connected-storage upload
  * paths diverge only after a valid backup blob has been assembled.
  */
-import { ArchiveRestore, CloudUpload, DatabaseBackup, FolderOpen, Share } from 'lucide-react';
+import { ArchiveRestore, CloudUpload, DatabaseBackup, FolderOpen, FolderSearch, Share } from 'lucide-react';
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import {
   BACKUP_EXTENSION,
@@ -51,19 +51,22 @@ import {
 import { holdWakeLock, pickFiles } from '../../lib/platform/device';
 import { errorMessage } from '../../lib/shared/errors';
 import { haptic } from '../../lib/platform/haptics';
-import { nativeLegacyAppAvailable, openNativeLegacyApp } from '../../lib/platform/native';
+import { claimLegacyMoveConsumer, pendingLegacyMove, subscribeLegacyMove, takeLegacyMove } from '../../lib/legacy/legacyMove';
+import { nativeOtherInstalls, openNativeInstall, type NativeOtherInstall } from '../../lib/platform/native';
 import { ago, downloadBlob, formatBytes, isNativeApp } from '../../lib/shared/util';
+import { recoverFromNativeFolder, type FolderRecoverySummary } from '../../lib/library/folderRecovery';
 import { flushSaveChecked, toast } from '../../state/editor/store';
 import { Progress, Sheet, Toggle } from '../shared/common';
 import { LegacyBrowserHelp } from './LegacyBrowserHelp';
 
-type Job = 'backup' | 'check' | 'restore' | 'share';
+type Job = 'backup' | 'check' | 'restore' | 'share' | 'recover';
 
 const BUSY: Record<Job, string> = {
   backup: 'Your backup is still saving or uploading — tap Cancel to stop',
   check: 'Still checking the file — tap Cancel to stop',
   restore: 'Your backup is still being restored — tap Cancel to stop',
   share: 'Still getting your backup ready — tap Cancel to stop',
+  recover: 'Still bringing back projects from the folder — tap Cancel to stop',
 };
 
 /** A backup that was made in this sheet. */
@@ -80,6 +83,7 @@ interface Saved {
 type Retry =
   | { kind: 'backup'; destination: 'local' | 'cloud' }
   | { kind: 'pick' }
+  | { kind: 'recover' }
   | { kind: 'restore'; opened: OpenedBackup; name: string }
   | { kind: 'share'; saved: Saved };
 
@@ -89,6 +93,7 @@ type View =
   | { kind: 'preview'; opened: OpenedBackup; name: string }
   | { kind: 'saved'; saved: Saved }
   | { kind: 'restored'; opened: OpenedBackup; name: string; summary: RestoreSummary | null; connectionWarning?: string }
+  | { kind: 'recovered'; summary: FolderRecoverySummary | null }
   | { kind: 'error'; title: string; message: string; retry: Retry | null; shareInstead: Saved | null };
 
 /** What a running job gets: its cancel signal, and a way to report how far it is (null: can't say). */
@@ -232,13 +237,15 @@ const when = (t: number) => new Date(t).toLocaleString(undefined, { dateStyle: '
 function titleOf(v: View): string {
   switch (v.kind) {
     case 'running':
-      return v.job === 'backup' ? 'Backing up' : v.job === 'share' ? 'Getting ready to share' : v.job === 'check' ? 'Checking the backup' : 'Restoring';
+      return v.job === 'backup' ? 'Backing up' : v.job === 'share' ? 'Getting ready to share' : v.job === 'check' ? 'Checking the backup' : v.job === 'recover' ? 'Recovering' : 'Restoring';
     case 'preview':
       return 'Restore a backup';
     case 'saved':
       return v.saved.uploaded ? 'Backup uploaded' : v.saved.where ? 'Backup saved' : v.saved.shared ? 'Backup shared' : 'Backup downloaded';
     case 'restored':
       return v.summary ? 'Restore finished' : 'Restore stopped';
+    case 'recovered':
+      return v.summary ? 'Recovery finished' : 'Recovery stopped';
     default:
       return 'Back up and restore';
   }
@@ -305,6 +312,8 @@ interface Props {
   onRestored: () => void;
   /** called when a backup has been saved or shared */
   onBackedUp: () => void;
+  /** Android: open the folder picker for recovery as soon as the sheet opens */
+  recoverOnOpen?: boolean;
 }
 
 /**
@@ -312,14 +321,14 @@ interface Props {
  * discriminant. Callbacks inform Home that its project/clip lists or backup reminder
  * may need to refresh, even after a partial or cancelled restore.
  */
-export function BackupSheet({ onClose, onRestored, onBackedUp }: Props) {
+export function BackupSheet({ onClose, onRestored, onBackedUp, recoverOnOpen = false }: Props) {
   const native = isNativeApp();
   useSyncExternalStore(subscribeCloudConnection, cloudConnectionRevision, cloudConnectionRevision);
   const cloud = readCloudConnection();
   const [view, setView] = useState<View>({ kind: 'home' });
   const [withFiles, setWithFiles] = useState(true);
   const [importSas, setImportSas] = useState(false);
-  const [legacyAvailable, setLegacyAvailable] = useState(false);
+  const [otherInstalls, setOtherInstalls] = useState<NativeOtherInstall[]>([]);
   const [legacyError, setLegacyError] = useState('');
   const [estimate, setEstimate] = useState<BackupEstimate | 'unreadable' | null>(null);
   const [lastBackup, setLastBackup] = useState<number | null>(() => readLastBackup());
@@ -343,22 +352,22 @@ export function BackupSheet({ onClose, onRestored, onBackedUp }: Props) {
   useEffect(() => {
     if (!native) return;
     let live = true;
-    void nativeLegacyAppAvailable().then((available) => {
-      if (live) setLegacyAvailable(available);
+    void nativeOtherInstalls().then((installs) => {
+      if (live) setOtherInstalls(installs);
     }).catch((error: unknown) => {
-      console.warn('Could not check for the older ReelForge install', error);
-      if (live) setLegacyError('Could not check for the older ReelForge install.');
+      console.warn('Could not check for other ReelForge or Reelly? apps', error);
+      if (live) setLegacyError('Could not check for other ReelForge or Reelly? apps on this phone.');
     });
     return () => { live = false; };
   }, [native]);
 
   useEffect(() => setLastBackup(readLastBackup()), [backupRevision]);
 
-  const openLegacy = async () => {
+  const openInstall = async (install: NativeOtherInstall) => {
     try {
-      if (!(await openNativeLegacyApp())) setLegacyError('No older ReelForge install was found. Open it from Android’s app list if it is still installed.');
+      if (!(await openNativeInstall(install.package))) setLegacyError(`${install.label} is no longer installed. Open it from Android’s app list if you still have it.`);
     } catch (error) {
-      setLegacyError(errorMessage(error, 'Could not open the older ReelForge install.'));
+      setLegacyError(errorMessage(error, `Could not open ${install.label}.`));
     }
   };
 
@@ -557,23 +566,71 @@ export function BackupSheet({ onClose, onRestored, onBackedUp }: Props) {
       const file = files[0];
       // Not every engine reports a dismissed picker, so a newer tap replaces one that never answered.
       if (!file || !mounted.current || tap !== pickTaps.current) return;
-      run('check', 'Checking the backup…', async ({ signal }) => {
-        try {
-          const opened = await openBackup(file);
-          if (!signal.aborted) setImportSas(false);
-          return signal.aborted ? { kind: 'home' } : { kind: 'preview', opened, name: file.name };
-        } catch (e) {
-          console.error(e);
-          return { kind: 'error', title: 'Can’t use this file', message: describe(e), retry: { kind: 'pick' }, shareInstead: null };
-        }
-      });
+      check(file);
     });
   };
+
+  /** Validates a chosen or received archive and shows its preview; nothing is restored until the user confirms. */
+  const check = (file: File) =>
+    run('check', 'Checking the backup…', async ({ signal }) => {
+      try {
+        const opened = await openBackup(file);
+        if (!signal.aborted) setImportSas(false);
+        return signal.aborted ? { kind: 'home' } : { kind: 'preview', opened, name: file.name };
+      } catch (e) {
+        console.error(e);
+        return { kind: 'error', title: 'Can’t use this file', message: describe(e), retry: { kind: 'pick' }, shareInstead: null };
+      }
+    });
+
+  // A backup sent by the move page at ReelForge's old address opens here like a chosen file.
+  const incoming = useSyncExternalStore(subscribeLegacyMove, pendingLegacyMove, () => null);
+  useEffect(() => (native ? undefined : claimLegacyMoveConsumer()), [native]);
+  useEffect(() => {
+    if (!incoming || view.kind === 'running' || ctl.current) return;
+    const file = takeLegacyMove();
+    if (file) check(file);
+    // check is recreated each render; the received file and job state are what matter.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [incoming, view.kind]);
+
+  /**
+   * Android only: recovers from a folder the user picks. Android lets a picked folder be read whichever app or
+   * earlier install wrote it, so this reaches recovery copies the automatic mirror is denied. It only adds.
+   */
+  const recoverFolder = () =>
+    run('recover', 'Choose the ReelForge folder…', async ({ signal, show }) => {
+      try {
+        const summary = await recoverFromNativeFolder({ signal, onProgress: (p, text) => show(p, text) });
+        if (!summary) return { kind: 'home' };
+        haptic('medium');
+        return { kind: 'recovered', summary };
+      } catch (e) {
+        if (isAbortError(e)) return { kind: 'recovered', summary: null };
+        console.error(e);
+        return {
+          kind: 'error',
+          title: 'Couldn’t recover from that folder',
+          message: `${describe(e)} Whatever was already brought back is kept.`,
+          retry: { kind: 'recover' },
+          shareInstead: null,
+        };
+      } finally {
+        onRestored();
+      }
+    });
+
+  useEffect(() => {
+    if (recoverOnOpen && native) recoverFolder();
+    // Only when the sheet opens for this purpose.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   /** Replays the exact saved-backup or parsed-archive branch represented by an error. */
   const retry = (r: Retry) => {
     if (r.kind === 'backup') saveBackup(r.destination);
     else if (r.kind === 'pick') choose();
+    else if (r.kind === 'recover') recoverFolder();
     else if (r.kind === 'restore') restore(r.opened, r.name);
     else share(r.saved);
   };
@@ -720,6 +777,71 @@ export function BackupSheet({ onClose, onRestored, onBackedUp }: Props) {
       );
     }
 
+    // ------------------------------------------------------------------ recovered
+  } else if (view.kind === 'recovered') {
+    const s = view.summary;
+    if (!s) {
+      body = (
+        <>
+          <p className="note">Recovery stopped. What was already brought back is kept; recover again to finish the rest.</p>
+          <button className="primary-btn block" onClick={recoverFolder}>
+            <FolderSearch size={20} aria-hidden />
+            Choose the folder again
+          </button>
+          <button className="text-btn" onClick={onClose}>
+            Done
+          </button>
+        </>
+      );
+    } else {
+      const rows = (
+        [
+          ['Projects brought back', s.projects],
+          ['Videos, photos and audio', s.media],
+          ['Library clips', s.clips],
+          ['Folders', s.folders],
+        ] as [string, number][]
+      ).filter(([, n]) => n > 0);
+      const files = s.backupFiles.length;
+      body = (
+        <>
+          {rows.length > 0 ? (
+            <Rows rows={rows} />
+          ) : (
+            <p className="note">
+              {s.sources === 0
+                ? 'No ReelForge or Reelly? recovery copies were found in that folder. Choose Documents, then ReelForge.'
+                : s.alreadyHere > 0
+                  ? 'Everything in those recovery copies is already on this phone.'
+                  : 'Those recovery copies were empty.'}
+            </p>
+          )}
+          {s.sources > 0 && <p className="note">Read {s.sources} recovery {s.sources === 1 ? 'copy' : 'copies'}. Nothing on this phone was replaced or deleted.</p>}
+          {s.unavailable > 0 && (
+            <p className="note">
+              {s.unavailable} {s.unavailable === 1 ? 'item' : 'items'} couldn’t be brought back because {s.unavailable === 1 ? 'its files are' : 'their files are'} missing or damaged in that folder.
+            </p>
+          )}
+          {s.damaged > 0 && <p className="note">{s.damaged} recovery {s.damaged === 1 ? 'file was' : 'files were'} damaged and skipped.</p>}
+          {files > 0 && (
+            <p className="note">
+              That folder also has {files} backup {files === 1 ? 'file' : 'files'}, newest first: {s.backupFiles.slice(0, 3).join(', ')}{files > 3 ? '…' : ''}. Choose Restore
+              from a backup and pick one to bring back what it holds too.
+            </p>
+          )}
+          {files > 0 && (
+            <button className="secondary-btn block" onClick={choose}>
+              <FolderOpen size={20} aria-hidden />
+              Restore from a backup
+            </button>
+          )}
+          <button className="primary-btn block" onClick={onClose}>
+            Done
+          </button>
+        </>
+      );
+    }
+
     // ------------------------------------------------------------------ error
   } else if (view.kind === 'error') {
     const { shareInstead, retry: again } = view;
@@ -734,7 +856,7 @@ export function BackupSheet({ onClose, onRestored, onBackedUp }: Props) {
         </div>
         {again && (
           <button className="primary-btn block" onClick={() => retry(again)}>
-            {again.kind === 'pick' ? 'Choose another file' : 'Try again'}
+            {again.kind === 'pick' ? 'Choose another file' : again.kind === 'recover' ? 'Choose the folder again' : 'Try again'}
           </button>
         )}
         {shareInstead && (
@@ -811,13 +933,26 @@ export function BackupSheet({ onClose, onRestored, onBackedUp }: Props) {
         {!native && <LegacyBrowserHelp />}
         {native && (
           <>
+            <button className="secondary-btn block" onClick={recoverFolder}>
+              <FolderSearch size={20} aria-hidden />
+              Recover from the ReelForge folder
+            </button>
             <p className="note">
-              Updating Reelly? Install the new version right over this one and everything stays. The app also keeps a package-owned recovery copy below
-              Documents/ReelForge/Library. Don’t uninstall first. Use a saved or shared backup to transfer data from the older public-alias install or between Stable and Experimental.
+              Projects from an older ReelForge or Reelly?, the other edition, or before a reinstall? Choose Documents, then ReelForge. Reelly? reads the recovery copies every
+              version kept there and adds what’s missing. Nothing here is replaced or deleted.
             </p>
-            {legacyAvailable && <>
-              <button className="secondary-btn block" onClick={() => void openLegacy()}>Open older ReelForge</button>
-              <p className="note">Make a backup there, then return here and choose Restore from a backup. Keep the old install until you have checked your files.</p>
+            <p className="note">
+              Updating Reelly? Install the new version right over this one and everything stays. Don’t uninstall first. Reelly? also keeps a recovery copy in
+              Documents/ReelForge/Library that stays on the phone even if the app is removed.
+            </p>
+            {otherInstalls.length > 0 && <>
+              <p className="note">
+                Also on this phone, with their own separate projects: open {otherInstalls.length === 1 ? 'it' : 'one'}, choose Back up and restore → Save a backup, then come back here and
+                choose Restore from a backup. Keep {otherInstalls.length === 1 ? 'it' : 'them'} installed until you’ve checked your files.
+              </p>
+              {otherInstalls.map((install) => (
+                <button key={install.package} className="secondary-btn block" onClick={() => void openInstall(install)}>Open {install.label}</button>
+              ))}
             </>}
             {legacyError && <p className="error-text" role="alert">{legacyError}</p>}
           </>

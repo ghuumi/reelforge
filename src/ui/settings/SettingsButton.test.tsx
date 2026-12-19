@@ -122,7 +122,8 @@ describe('home settings', () => {
   it('offers a browser-origin recovery path without claiming it can read the old origin', () => {
     const html = renderToStaticMarkup(<LegacyBrowserHelp />);
     expect(html).toContain('https://ghuumiruma.github.io/reelforge/');
-    expect(html).toContain('cannot read its files or settings directly');
+    expect(html).toContain('Browsers keep each address’s files separately');
+    expect(html).toContain('Bring my ReelForge projects here');
     expect(html).toContain('Copy legacy export script');
     expect(html).toContain('Download export script');
     expect(html).toContain('Microsoft tokens and shared-library trust are never exported');

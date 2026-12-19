@@ -13,6 +13,7 @@
     "build:android": "tsc -p . && CAPACITOR_BUILD=1 vite build && cap sync android",
     "build:android:experimental": "tsc -p . && CAPACITOR_BUILD=1 vite build --mode experimental && cap sync android",
     "test:android-upgrade": "node scripts/android-upgrade-e2e.mjs",
+    "build:legacy-site": "node scripts/build-legacy-site.mjs",
     "downloads": "node scripts/download-stats.mjs report",
     "test": "vitest run"
   },

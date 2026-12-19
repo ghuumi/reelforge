@@ -1,10 +1,12 @@
 package io.github.monicariverawork.reelforge;
 
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.provider.Settings;
 import android.app.Activity;
 import androidx.activity.result.ActivityResult;
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -14,39 +16,59 @@ import com.getcapacitor.annotation.ActivityCallback;
 
 @CapacitorPlugin(name = "ReelForgeSystem")
 public final class ReelForgeSystemPlugin extends Plugin {
-    private String legacyPackage() {
-        String current = getContext().getPackageName();
-        if ("io.github.monicariverawork.reelforge".equals(current)) return "io.github.ghuumiruma.reelforge";
-        if ("io.github.monicariverawork.reelforge.experimental".equals(current)) return "io.github.ghuumiruma.reelforge.experimental";
+    /** Every package ReelForge and Reelly? have shipped under: Stable, Experimental and the short-lived public aliases. */
+    private static final String[] KNOWN_PACKAGES = {
+        "io.github.monicariverawork.reelforge",
+        "io.github.monicariverawork.reelforge.experimental",
+        "io.github.ghuumiruma.reelforge",
+        "io.github.ghuumiruma.reelforge.experimental",
+    };
+
+    /** Another known edition, never this one, so the user can open it and make a backup there. */
+    private Intent otherLaunch(String packageName) {
+        if (packageName == null || packageName.equals(getContext().getPackageName())) return null;
+        for (String known : KNOWN_PACKAGES) {
+            if (known.equals(packageName)) return getContext().getPackageManager().getLaunchIntentForPackage(packageName);
+        }
         return null;
     }
 
-    private Intent legacyLaunch() {
-        String legacy = legacyPackage();
-        return legacy == null ? null : getContext().getPackageManager().getLaunchIntentForPackage(legacy);
-    }
-
     @PluginMethod
-    public void legacyAppAvailable(PluginCall call) {
+    public void otherInstalls(PluginCall call) {
         try {
+            PackageManager manager = getContext().getPackageManager();
+            JSArray installs = new JSArray();
+            for (String known : KNOWN_PACKAGES) {
+                if (otherLaunch(known) == null) continue;
+                String label = known;
+                try {
+                    label = manager.getApplicationLabel(manager.getApplicationInfo(known, 0)).toString();
+                } catch (PackageManager.NameNotFoundException ignored) {
+                    // Removed between the two checks; the package name still identifies it.
+                }
+                JSObject install = new JSObject();
+                install.put("package", known);
+                install.put("label", label);
+                installs.put(install);
+            }
             JSObject data = new JSObject();
-            data.put("available", legacyLaunch() != null);
+            data.put("installs", installs);
             call.resolve(data);
         } catch (SecurityException error) {
-            call.reject("Could not check for the older ReelForge install.", error);
+            call.reject("Could not check for other ReelForge or Reelly? apps.", error);
         }
     }
 
     @PluginMethod
-    public void openLegacyApp(PluginCall call) {
+    public void openInstall(PluginCall call) {
         try {
-            Intent intent = legacyLaunch();
+            Intent intent = otherLaunch(call.getString("package"));
             JSObject data = new JSObject();
             data.put("opened", intent != null);
             if (intent != null) getActivity().startActivity(intent);
             call.resolve(data);
         } catch (android.content.ActivityNotFoundException | SecurityException error) {
-            call.reject("Could not open the older ReelForge install.", error);
+            call.reject("Could not open that app.", error);
         }
     }
 

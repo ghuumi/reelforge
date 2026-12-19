@@ -36,6 +36,7 @@ import {
   type LibrarySnapshotRecord,
   type LocalLibraryRecord,
 } from './librarySnapshot';
+import { assembleRecoveryBlob, type RecoveryBlob } from './recoveryBlob';
 import {
   isNative,
   NATIVE_LIBRARY_ALIAS_HEADS,
@@ -183,7 +184,7 @@ async function retried<T>(work: () => Promise<T>, signal?: AbortSignal, retryabl
 /** Keeps a message readable in a toast by shortening the long storage paths Android puts in errors. */
 const friendlyError = (error: unknown): string =>
   isDocumentsPermissionError(error)
-    ? 'Documents access is denied. On Android 11 or later, files from a previous installation may be inaccessible. Restore an exported backup instead.'
+    ? 'Documents access is denied. On Android 11 or later, Reelly? can’t open files another install wrote by itself.'
     : errorText(error).replace(/(?:file:\/\/)?\/storage\/[^\s'",]+\/(Documents\/ReelForge\/[^\s'",]*)/g, '$1').replace(/Documents\/ReelForge\/Library\/[^\s'",]*\//g, 'Documents/ReelForge/…/');
 
 function isDocumentsPermissionError(error: unknown): boolean {
@@ -360,44 +361,21 @@ async function readRecoveryManifests(options: LibrarySyncOptions): Promise<Recov
   return aliasWarning ? { ...read, aliasWarning } : read;
 }
 
-async function readBlobReference(ref: LibraryBlobRef, options: LibrarySyncOptions): Promise<{ blob: Blob; cleanup(): Promise<void> }> {
-  const total = ref.size;
-  let copied = 0;
-  const storage = navigator.storage as (StorageManager & { getDirectory?: () => Promise<FileSystemDirectoryHandle> }) | undefined;
-  let directory: FileSystemDirectoryHandle | null = null;
-  let name = '';
-  let writable: FileSystemWritableFileStream | null = null;
-  const chunks: Uint8Array<ArrayBuffer>[] = [];
-
-  if (storage?.getDirectory) {
-    try {
-      const root = await storage.getDirectory();
-      directory = await root.getDirectoryHandle('reelforge-recovery', { create: true });
-      name = `${Date.now().toString(36)}-${crypto.randomUUID()}.bin`;
-      const file = await directory.getFileHandle(name, { create: true });
-      writable = await file.createWritable();
-    } catch {
-      directory = null;
-      name = '';
-      writable = null;
-    }
-  }
-
-  try {
-    for (const chunk of ref.chunks) {
-      throwIfAborted(options.signal);
-      let bytes: Uint8Array<ArrayBuffer>;
+async function readBlobReference(ref: LibraryBlobRef, options: LibrarySyncOptions): Promise<RecoveryBlob> {
+  return assembleRecoveryBlob(
+    ref,
+    async (chunk) => {
       let path: string | null = chunk.path;
       const excluded = new Set<string>();
       const denials: unknown[] = [];
       let firstError: unknown;
       for (;;) {
         try {
-          bytes = await retried(() => nativeReadRange(path!, 0, chunk.size), options.signal);
+          const bytes = await retried(() => nativeReadRange(path!, 0, chunk.size), options.signal);
           if (bytes.byteLength !== chunk.size || (await sha256Hex(bytes)) !== chunk.sha256) {
             throw new Error(`The recovery chunk ${path} failed its integrity check.`);
           }
-          break;
+          return bytes;
         } catch (error) {
           if (isAbortError(error)) throw error;
           firstError ??= error;
@@ -408,29 +386,12 @@ async function readBlobReference(ref: LibraryBlobRef, options: LibrarySyncOption
           if (!path) throw isDocumentsPermissionError(firstError) ? firstError : denials[0] ?? firstError;
         }
       }
-      if (writable) await writable.write(bytes);
-      else chunks.push(bytes);
-      copied += bytes.byteLength;
-      progress(options, 'restore', copied / Math.max(1, total), 'Restoring recovery data…');
-    }
-    if (writable) {
-      await writable.close();
-      writable = null;
-      const handle = await directory!.getFileHandle(name);
-      const blob = new Blob([await handle.getFile()], { type: ref.type });
-      return {
-        blob,
-        cleanup: async () => {
-          await directory?.removeEntry(name).catch(() => undefined);
-        },
-      };
-    }
-    return { blob: new Blob(chunks, { type: ref.type }), cleanup: async () => undefined };
-  } catch (error) {
-    await writable?.abort().catch(() => undefined);
-    if (directory && name) await directory.removeEntry(name).catch(() => undefined);
-    throw error;
-  }
+    },
+    {
+      signal: options.signal,
+      onCopied: (copied, total) => progress(options, 'restore', copied / Math.max(1, total), 'Restoring recovery data…'),
+    },
+  );
 }
 
 async function mergeSnapshotRecord(record: LibrarySnapshotRecord, options: LibrarySyncOptions): Promise<boolean> {

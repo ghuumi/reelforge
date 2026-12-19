@@ -5,8 +5,8 @@ import {
   NATIVE_MAX_RANGE_BYTES,
   nativeLibraryDirectoryForMode,
   nativeLegacyRecoveryPackage,
-  nativeLegacyAppAvailable,
-  openNativeLegacyApp,
+  nativeOtherInstalls,
+  openNativeInstall,
   nativeFetch,
   nativeFetchLimited,
   nativeFileInfo,
@@ -42,8 +42,8 @@ const fake = vi.hoisted(() => ({
   permissionRequestResult: 'granted' as 'granted' | 'prompt' | 'denied',
   permissionRequests: 0,
   available: 10 * 1024 * 1024,
-  legacyAvailable: true,
-  legacyOpened: true,
+  installs: [] as unknown[],
+  opened: [] as string[],
   requests: [] as { url: string; headers: Record<string, string>; method?: string; data?: unknown; dataType?: string; disableRedirects?: boolean }[],
   limitedRequests: [] as { url: string; headers: Record<string, string>; maxBytes: number }[],
   limitedReply: null as null | { status: number; headers: Record<string, string>; url: string; data: string; tooLarge: boolean },
@@ -72,8 +72,11 @@ vi.mock('@capacitor/core', async (importOriginal) => ({
       return { data: btoa('wide') };
     },
     storageInfo: async () => ({ available: fake.available }),
-    legacyAppAvailable: async () => ({ available: fake.legacyAvailable }),
-    openLegacyApp: async () => ({ opened: fake.legacyOpened }),
+    otherInstalls: async () => ({ installs: fake.installs }),
+    openInstall: async ({ package: name }: { package: string }) => {
+      fake.opened.push(name);
+      return { opened: true };
+    },
   }),
   CapacitorHttp: {
     request: async (o: { url: string; headers: Record<string, string> }) => {
@@ -275,15 +278,19 @@ describe('sharing a file from the Android app', () => {
       await expect(nativeLibraryFreeBytes()).resolves.toBe(123_456);
     });
 
-    it('checks and opens only the matching legacy alias when Android reports it', async () => {
-      fake.legacyAvailable = true;
-      fake.legacyOpened = true;
-      await expect(nativeLegacyAppAvailable()).resolves.toBe(true);
-      await expect(openNativeLegacyApp()).resolves.toBe(true);
-      fake.legacyAvailable = false;
-      fake.legacyOpened = false;
-      await expect(nativeLegacyAppAvailable()).resolves.toBe(false);
-      await expect(openNativeLegacyApp()).resolves.toBe(false);
+    it('lists other installed editions from Android, dropping malformed entries, and opens the chosen one', async () => {
+      fake.installs = [
+        { package: 'io.github.monicariverawork.reelforge.experimental', label: 'Reelly? Experimental' },
+        { package: 'io.github.ghuumiruma.reelforge', label: '' },
+        { label: 'no package' },
+        null,
+      ];
+      await expect(nativeOtherInstalls()).resolves.toEqual([
+        { package: 'io.github.monicariverawork.reelforge.experimental', label: 'Reelly? Experimental' },
+        { package: 'io.github.ghuumiruma.reelforge', label: 'io.github.ghuumiruma.reelforge' },
+      ]);
+      await expect(openNativeInstall('io.github.ghuumiruma.reelforge')).resolves.toBe(true);
+      expect(fake.opened).toEqual(['io.github.ghuumiruma.reelforge']);
     });
   });
 

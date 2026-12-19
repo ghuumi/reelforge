@@ -16,11 +16,17 @@ export const LIBRARY_CHUNK_PREFIX = NATIVE_LIBRARY_CHUNK_PREFIX;
 export const LIBRARY_CHUNK_SPARES = 3;
 export const LIBRARY_CHANGED_EVENT = 'reelforge:library-changed';
 const CHUNK_PREFIXES = [LIBRARY_CHUNK_PREFIX, NATIVE_LIBRARY_LEGACY_CHUNK_PREFIX, NATIVE_LIBRARY_ALIAS_CHUNK_PREFIX];
-const chunkName = (sha256: string, spare: number) => `${sha256}${spare ? `-${spare}` : ''}.bin`;
+/** Any package's recovery chunk directory, or the legacy shared one, as written into manifests by every edition. */
+const ANY_PACKAGE_CHUNK_PATH = /^ReelForge\/Library\/(?:[A-Za-z]\w*(?:\.[A-Za-z]\w*)+\/)?chunks\/([^/]+)$/;
+
+/** The file name of one chunk: its canonical name, or spare `1`…`LIBRARY_CHUNK_SPARES`. */
+export function libraryChunkName(sha256: string, spare = 0): string {
+  return `${sha256}${spare ? `-${spare}` : ''}.bin`;
+}
 
 /** The path of one chunk in this package's recovery directory: its canonical name, or spare `1`…`LIBRARY_CHUNK_SPARES`. */
 export function libraryChunkPath(sha256: string, spare = 0): string {
-  return `${LIBRARY_CHUNK_PREFIX}${chunkName(sha256, spare)}`;
+  return `${LIBRARY_CHUNK_PREFIX}${libraryChunkName(sha256, spare)}`;
 }
 
 export type LibraryKind = 'project' | 'media' | 'clip' | 'folder';
@@ -89,13 +95,23 @@ const finite = (value: unknown): value is number => typeof value === 'number' &&
 const id = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= 200;
 const hash = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 
-/** A chunk path must name its own digest, canonically or as a spare, inside one of the known recovery directories. */
-function validChunkPath(path: string, sha256: string): boolean {
+function validChunkName(name: string, sha256: string): boolean {
+  for (let spare = 0; spare <= LIBRARY_CHUNK_SPARES; spare++) if (name === libraryChunkName(sha256, spare)) return true;
+  return false;
+}
+
+/**
+ * A chunk path must name its own digest, canonically or as a spare, inside one of the known recovery directories.
+ * `anyPackage` also accepts the directories of other editions, whose paths are only used to find chunks by name.
+ */
+function validChunkPath(path: string, sha256: string, anyPackage: boolean): boolean {
+  if (anyPackage) {
+    const match = ANY_PACKAGE_CHUNK_PATH.exec(path);
+    return match !== null && validChunkName(match[1]!, sha256);
+  }
   const prefix = CHUNK_PREFIXES.find((candidate) => path.startsWith(candidate));
   if (prefix === undefined) return false;
-  const name = path.slice(prefix.length);
-  for (let spare = 0; spare <= LIBRARY_CHUNK_SPARES; spare++) if (name === chunkName(sha256, spare)) return true;
-  return false;
+  return validChunkName(path.slice(prefix.length), sha256);
 }
 
 export function libraryRecordKey(kind: LibraryKind, recordId: string): string {
@@ -122,7 +138,7 @@ export async function sha256Hex(bytes: Uint8Array): Promise<string> {
 const validVersion = (value: unknown): value is LibraryVersion =>
   object(value) && finite(value.clock) && Number.isSafeInteger(value.clock) && value.clock >= 0 && id(value.actor);
 
-function validBlob(value: unknown): value is LibraryBlobRef {
+function validBlob(value: unknown, anyPackage: boolean): value is LibraryBlobRef {
   if (!object(value) || !Number.isSafeInteger(value.size) || (value.size as number) < 0 || typeof value.type !== 'string' || !Array.isArray(value.chunks)) return false;
   let bytes = 0;
   for (const raw of value.chunks) {
@@ -136,13 +152,13 @@ function validBlob(value: unknown): value is LibraryBlobRef {
     ) {
       return false;
     }
-    if (!validChunkPath(raw.path, raw.sha256)) return false;
+    if (!validChunkPath(raw.path, raw.sha256, anyPackage)) return false;
     bytes += raw.size as number;
   }
   return bytes === value.size;
 }
 
-function validRecord(value: unknown): value is LibrarySnapshotRecord {
+function validRecord(value: unknown, anyPackage: boolean): value is LibrarySnapshotRecord {
   if (
     !object(value) ||
     !id(value.id) ||
@@ -155,8 +171,13 @@ function validRecord(value: unknown): value is LibrarySnapshotRecord {
   if (value.deleted) return value.value === undefined && value.file === undefined && value.poster === undefined;
   if (value.kind === 'project') return isProject(value.value) && value.value.id === value.id;
   if (value.kind === 'folder') return isFolder(value.value) && value.value.id === value.id;
-  if (value.kind === 'media') return isAsset(value.value) && value.value.id === value.id && validBlob(value.file);
-  return isClipMeta(value.value) && value.value.id === value.id && validBlob(value.file) && (value.poster === null || validBlob(value.poster));
+  if (value.kind === 'media') return isAsset(value.value) && value.value.id === value.id && validBlob(value.file, anyPackage);
+  return (
+    isClipMeta(value.value) &&
+    value.value.id === value.id &&
+    validBlob(value.file, anyPackage) &&
+    (value.poster === null || validBlob(value.poster, anyPackage))
+  );
 }
 
 /** Serializes records deterministically enough to integrity-check the manifest without trusting its JSON text. */
@@ -179,6 +200,21 @@ export async function createLibraryManifest(
 }
 /** Validates and integrity-checks a future-versioned recovery manifest before any record reaches IndexedDB. */
 export async function parseLibraryManifest(text: string): Promise<LibrarySnapshotManifest> {
+  return (await readLibraryManifest(text, false)).manifest;
+}
+
+/**
+ * Validates and integrity-checks a manifest that any edition or earlier install wrote, for recovery from a folder the
+ * user chose. Unlike parseLibraryManifest it accepts chunk paths in any package's recovery directory (they only name
+ * the chunk files to look for), drops records this version can't use instead of rejecting the whole file, and never
+ * returns settings. The integrity hash still covers everything in the file. `invalid` holds the record keys
+ * (libraryRecordKey) of dropped records that at least name a kind and an ID.
+ */
+export async function parseForeignLibraryManifest(text: string): Promise<{ manifest: LibrarySnapshotManifest; invalid: string[] }> {
+  return readLibraryManifest(text, true);
+}
+
+async function readLibraryManifest(text: string, foreign: boolean): Promise<{ manifest: LibrarySnapshotManifest; invalid: string[] }> {
   if (new TextEncoder().encode(text).byteLength > LIBRARY_MANIFEST_MAX_BYTES) throw new Error('The recovery manifest is too large.');
   let raw: unknown;
   try {
@@ -199,28 +235,45 @@ export async function parseLibraryManifest(text: string): Promise<LibrarySnapsho
   ) {
     throw new Error('The recovery manifest is not compatible with this Reelly? version.');
   }
-  const records = raw.records.filter(validRecord);
-  if (records.length !== raw.records.length) throw new Error('The recovery manifest contains an invalid record.');
+  const records = raw.records.filter((record): record is LibrarySnapshotRecord => validRecord(record, foreign));
   const settings: Record<string, string> = {};
-  for (const [key, value] of Object.entries(raw.settings)) {
-    if (!SETTING_KEYS.some((allowed) => allowed === key) || typeof value !== 'string') continue;
-    const safe = portableSetting(key, value);
-    if (safe !== value) throw new Error('The recovery manifest contains an invalid setting.');
-    settings[key] = value;
+  const invalid: string[] = [];
+  let hashed: unknown;
+  if (foreign) {
+    const valid = new Set<unknown>(records);
+    for (const record of raw.records) {
+      if (valid.has(record) || !object(record) || !id(record.id)) continue;
+      if (record.kind === 'project' || record.kind === 'media' || record.kind === 'clip' || record.kind === 'folder') {
+        invalid.push(libraryRecordKey(record.kind, record.id));
+      }
+    }
+    hashed = { records: raw.records, settings: raw.settings };
+  } else {
+    if (records.length !== raw.records.length) throw new Error('The recovery manifest contains an invalid record.');
+    for (const [key, value] of Object.entries(raw.settings)) {
+      if (!SETTING_KEYS.some((allowed) => allowed === key) || typeof value !== 'string') continue;
+      const safe = portableSetting(key, value);
+      if (safe !== value) throw new Error('The recovery manifest contains an invalid setting.');
+      settings[key] = value;
+    }
+    if (Object.keys(settings).length !== Object.keys(raw.settings).length) throw new Error('The recovery manifest contains an invalid setting.');
+    hashed = { records, settings };
   }
-  if (Object.keys(settings).length !== Object.keys(raw.settings).length) throw new Error('The recovery manifest contains an invalid setting.');
-  const actualHash = await sha256Hex(new TextEncoder().encode(JSON.stringify({ records, settings })));
+  const actualHash = await sha256Hex(new TextEncoder().encode(JSON.stringify(hashed)));
   if (actualHash !== raw.recordsHash) throw new Error('The recovery manifest integrity check failed.');
   return {
-    app: 'reelforge-library',
-    format: LIBRARY_SNAPSHOT_VERSION,
-    writer: raw.writer,
-    createdAt: raw.createdAt,
-    build: raw.build,
-    recordsHash: raw.recordsHash,
-    records: records.map((record) => record.kind === 'project' && !record.deleted
-      ? { ...record, value: normalizeProjectMakeup(record.value) }
-      : record),
-    settings,
+    manifest: {
+      app: 'reelforge-library',
+      format: LIBRARY_SNAPSHOT_VERSION,
+      writer: raw.writer,
+      createdAt: raw.createdAt,
+      build: raw.build,
+      recordsHash: raw.recordsHash,
+      records: records.map((record) => record.kind === 'project' && !record.deleted
+        ? { ...record, value: normalizeProjectMakeup(record.value) }
+        : record),
+      settings,
+    },
+    invalid,
   };
 }

@@ -174,6 +174,12 @@
       const json = new TextEncoder().encode(JSON.stringify(index));
       parts.push(json, u32(json.byteLength), MAGIC.slice());
       const blob = new Blob(parts, { type: 'application/octet-stream' });
+      if (typeof options.onSummary === 'function') {
+        options.onSummary({
+          projects: index.projects.length, folders: index.folders.length, media: index.media.length, clips: index.clips.length,
+          newsroomTakes: index.extras ? index.extras.newsroom.data.takes.length : 0, bytes: blob.size,
+        });
+      }
       if (options.download !== false) {
         const url = URL.createObjectURL(blob);
         const link = document.createElement('a');

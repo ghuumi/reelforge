@@ -1,6 +1,8 @@
 import { Children, isValidElement, type ReactElement, type ReactNode } from 'react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { writeBackup } from '../../lib/backup/backup';
+import { recoverFromNativeFolder } from '../../lib/library/folderRecovery';
+import { isNativeApp } from '../../lib/shared/util';
 import { flushSaveChecked } from '../../state/editor/store';
 import { BackupSheet } from './BackupSheet';
 
@@ -41,7 +43,13 @@ vi.mock('../../lib/platform/device', async (original) => ({
 vi.mock('../../lib/shared/util', async (original) => ({
   ...await original<typeof import('../../lib/shared/util')>(),
   downloadBlob: vi.fn(),
+  isNativeApp: vi.fn(() => false),
 }));
+vi.mock('../../lib/platform/native', async (original) => ({
+  ...await original<typeof import('../../lib/platform/native')>(),
+  nativeOtherInstalls: vi.fn(async () => []),
+}));
+vi.mock('../../lib/library/folderRecovery', () => ({ recoverFromNativeFolder: vi.fn() }));
 vi.mock('../../state/editor/store', async (original) => ({
   ...await original<typeof import('../../state/editor/store')>(),
   flushSaveChecked: vi.fn(),
@@ -53,13 +61,13 @@ interface Props {
   onClick?: () => void;
 }
 
-function render() {
+function render(props: Partial<Parameters<typeof BackupSheet>[0]> = {}) {
   harness.cursor = 0;
   const nodes: ReactElement<Props>[] = [];
   const visit = (node: ReactNode) => Children.forEach(node, (child) => {
     if (isValidElement<Props>(child)) { nodes.push(child); visit(child.props.children); }
   });
-  visit(BackupSheet({ onClose: vi.fn(), onRestored: vi.fn(), onBackedUp: vi.fn() }));
+  visit(BackupSheet({ onClose: vi.fn(), onRestored: vi.fn(), onBackedUp: vi.fn(), ...props }));
   for (const effect of harness.effects.splice(0)) effect();
   return nodes;
 }
@@ -75,6 +83,7 @@ beforeEach(() => {
   harness.slots = [];
   harness.effects = [];
   vi.clearAllMocks();
+  vi.mocked(isNativeApp).mockReturnValue(false);
   vi.mocked(writeBackup).mockResolvedValue({
     projects: 1, folders: 0, media: 0, clips: 0, extras: [], missing: 0, bytes: 0, files: true,
   });
@@ -97,4 +106,16 @@ it('does not create an archive if an editor save failed', async () => {
   await vi.waitFor(() => expect(error).toHaveBeenCalled());
   expect(writeBackup).not.toHaveBeenCalled();
   error.mockRestore();
+});
+
+it('recovers from the chosen folder when opened for recovery on Android', async () => {
+  vi.mocked(isNativeApp).mockReturnValue(true);
+  vi.mocked(recoverFromNativeFolder).mockResolvedValueOnce({
+    sources: 2, projects: 3, media: 4, clips: 0, folders: 1, alreadyHere: 0, unavailable: 0, damaged: 0, backupFiles: [],
+  });
+  const onRestored = vi.fn();
+  render({ recoverOnOpen: true, onRestored });
+  await vi.waitFor(() => expect(onRestored).toHaveBeenCalledOnce());
+  const rows = render().find((node) => 'rows' in node.props)?.props as { rows?: unknown } | undefined;
+  expect(rows?.rows).toEqual([['Projects brought back', 3], ['Videos, photos and audio', 4], ['Folders', 1]]);
 });

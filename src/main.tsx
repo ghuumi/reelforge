@@ -53,6 +53,8 @@ import { restoreBrowseConnection } from './lib/cloud/authentication/cloudAccess'
 import { startAutomaticBackupScheduler } from './lib/backup/autoBackup';
 import { trackKeyboard } from './lib/platform/device';
 import { startNativeLibraryMirror } from './lib/library/libraryMirror';
+import { isCurrentMovedWebOrigin } from './lib/legacy/legacy';
+import { installLegacyMoveReceiver } from './lib/legacy/legacyMove';
 import { isNativeApp } from './lib/shared/util';
 import { initTheme } from './state/appearance/theme';
 import { toast } from './state/editor/store';
@@ -60,6 +62,8 @@ import { toast } from './state/editor/store';
 initTheme();
 trackKeyboard();
 startNativeLibraryMirror();
+// The move page at ReelForge's old address hands its backup to this window (see lib/legacy/legacyMove.ts).
+if (!isNativeApp() && isCurrentMovedWebOrigin()) installLegacyMoveReceiver();
 void restoreBrowseConnection()
   .catch(() => toast('Could not restore the cloud connection. Open Settings and sign in again.', 'error'))
   .finally(() => { startAutomaticBackupScheduler(); });

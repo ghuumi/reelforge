@@ -51,6 +51,8 @@
     </application>
 
     <queries>
+        <package android:name="io.github.monicariverawork.reelforge" />
+        <package android:name="io.github.monicariverawork.reelforge.experimental" />
         <package android:name="io.github.ghuumiruma.reelforge" />
         <package android:name="io.github.ghuumiruma.reelforge.experimental" />
     </queries>

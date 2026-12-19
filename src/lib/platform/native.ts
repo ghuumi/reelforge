@@ -56,13 +56,38 @@ interface NativeSystemPlugin {
   openAppSettings(): Promise<void>;
   background(): Promise<void>;
   browseAssets(): Promise<{ url?: string }>;
-  legacyAppAvailable(): Promise<{ available?: boolean }>;
-  openLegacyApp(): Promise<{ opened?: boolean }>;
+  otherInstalls(): Promise<{ installs?: unknown }>;
+  openInstall(options: { package: string }): Promise<{ opened?: boolean }>;
+}
+
+/** Another ReelForge or Reelly? edition installed on this phone, with its own separate projects. */
+export interface NativeOtherInstall {
+  package: string;
+  /** The name Android shows under its icon. */
+  label: string;
+}
+
+/** One file below a folder the user chose with Android's folder picker. */
+export interface NativeRecoveryFolderEntry {
+  /** Display names from the chosen folder down to the file, joined with `/`. */
+  path: string;
+  /** The provider's opaque document ID, passed back to readNativeRecoveryFolderRange. */
+  id: string;
+  /** Bytes, or -1 when the provider doesn't know. */
+  size: number;
+  mtime: number;
+}
+
+interface NativeFolderPlugin {
+  pick(): Promise<{ uri?: string }>;
+  list(options: { uri: string }): Promise<{ entries?: unknown }>;
+  readRange(options: { uri: string; id: string; offset: number; length: number }): Promise<{ data: string }>;
 }
 
 const libraryPlugin = registerPlugin<NativeLibraryPlugin>('ReelForgeLibrary');
 const httpPlugin = registerPlugin<NativeHttpPlugin>('ReelForgeHttp');
 const systemPlugin = registerPlugin<NativeSystemPlugin>('ReelForgeSystem');
+const folderPlugin = registerPlugin<NativeFolderPlugin>('ReelForgeFolder');
 
 /** Reports whether Capacitor is running on a native platform rather than in the web build. */
 export const isNative = (): boolean => Capacitor.isNativePlatform();
@@ -70,14 +95,25 @@ export const isNative = (): boolean => Capacitor.isNativePlatform();
 /** Opens Android's app-info page for this installed variant. */
 export const openNativeAppSettings = (): Promise<void> => systemPlugin.openAppSettings();
 
-/** Whether the matching historical public-alias Android app is still installed. */
-export async function nativeLegacyAppAvailable(): Promise<boolean> {
-  return isNative() && (await systemPlugin.legacyAppAvailable()).available === true;
+/**
+ * Other installed editions (Stable, Experimental, or the short-lived public-alias installs). Each keeps its own
+ * projects, so they are opened to make a backup there; this app never reads their private storage.
+ */
+export async function nativeOtherInstalls(): Promise<NativeOtherInstall[]> {
+  if (!isNative()) return [];
+  const { installs } = await systemPlugin.otherInstalls();
+  if (!Array.isArray(installs)) return [];
+  return installs.flatMap((value: unknown) => {
+    const item = value as Partial<NativeOtherInstall> | null;
+    return item && typeof item.package === 'string' && item.package
+      ? [{ package: item.package, label: typeof item.label === 'string' && item.label ? item.label : item.package }]
+      : [];
+  });
 }
 
-/** Opens that matching alias, so its own data can be exported there without uninstalling it. */
-export async function openNativeLegacyApp(): Promise<boolean> {
-  return isNative() && (await systemPlugin.openLegacyApp()).opened === true;
+/** Opens another known edition. Android only launches the packages ReelForgeSystemPlugin knows, never this one. */
+export async function openNativeInstall(packageName: string): Promise<boolean> {
+  return isNative() && (await systemPlugin.openInstall({ package: packageName })).opened === true;
 }
 
 /** Leaves the app running in the background when Back is pressed on Home. */
@@ -498,6 +534,44 @@ export async function nativeReadRange(path: string, offset: number, length: numb
   const { Filesystem, Directory } = await import('@capacitor/filesystem');
   const result = await Filesystem.readFile({ path, directory: Directory.Documents, offset, length });
   return result.data instanceof Blob ? new Uint8Array(await result.data.arrayBuffer()) : base64ToBytes(String(result.data));
+}
+
+/**
+ * Opens Android's folder picker, starting in Documents/ReelForge where the device allows it, and returns the chosen
+ * folder's document-tree URI, or null when the user cancels. The read access it grants lasts only while the app runs.
+ */
+export async function pickNativeRecoveryFolder(): Promise<string | null> {
+  if (!isNative()) throw new TypeError('Choosing a recovery folder is only available in the Android app.');
+  const { uri } = await folderPlugin.pick();
+  return typeof uri === 'string' && uri.length > 0 ? uri : null;
+}
+
+/** Lists every file below a folder from pickNativeRecoveryFolder (Android bounds the depth and the number of files). */
+export async function listNativeRecoveryFolder(uri: string): Promise<NativeRecoveryFolderEntry[]> {
+  if (!isNative()) throw new TypeError('Recovery folders are only available in the Android app.');
+  const { entries } = await folderPlugin.list({ uri });
+  if (!Array.isArray(entries)) throw new Error('Could not list the chosen folder.');
+  const out: NativeRecoveryFolderEntry[] = [];
+  for (const raw of entries as unknown[]) {
+    const entry = raw as Partial<NativeRecoveryFolderEntry> | null;
+    if (typeof entry?.path !== 'string' || !entry.path || typeof entry.id !== 'string' || !entry.id) continue;
+    const size = Number.isSafeInteger(entry.size) && entry.size! >= 0 ? entry.size! : -1;
+    const mtime = typeof entry.mtime === 'number' && Number.isFinite(entry.mtime) ? entry.mtime : 0;
+    out.push({ path: entry.path, id: entry.id, size, mtime });
+  }
+  return out;
+}
+
+/** Reads exactly `length` bytes (at most NATIVE_MAX_RANGE_BYTES) of one file listed by listNativeRecoveryFolder. */
+export async function readNativeRecoveryFolderRange(uri: string, id: string, offset: number, length: number): Promise<Uint8Array<ArrayBuffer>> {
+  if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length < 0 || length > NATIVE_MAX_RANGE_BYTES) {
+    throw new RangeError('The native file range is invalid.');
+  }
+  if (length === 0) return new Uint8Array();
+  if (!isNative()) throw new TypeError('Recovery folders are only available in the Android app.');
+  const bytes = base64ToBytes((await folderPlugin.readRange({ uri, id, offset, length })).data);
+  if (bytes.byteLength !== length) throw new Error('The recovery file ended early.');
+  return bytes;
 }
 
 /** Reads a bounded text file as independent chunks, never materializing a larger recovery snapshot. */
