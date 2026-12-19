@@ -2,12 +2,17 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   AUTOMATIC_BACKUP_KEEP_COUNT,
   AUTOMATIC_BACKUP_NATIVE_DIRECTORY,
+  AUTOMATIC_BACKUP_TEMP_STALE_AFTER_MS,
   automaticBackupCloudPath,
   automaticBackupFileName,
+  cleanupStaleNativeAutomaticBackupTemps,
   enforceAutomaticBackupRetention,
   isAutomaticBackupFileName,
+  isAutomaticBackupTemporaryFileName,
   isOwnedAutomaticBackupPath,
+  isOwnedAutomaticBackupTemporaryPath,
   planAutomaticBackupRetention,
+  planAutomaticBackupTemporaryCleanup,
   retainNativeAutomaticBackups,
   type AutomaticBackupArchive,
 } from './autoBackupRetention';
@@ -28,6 +33,10 @@ vi.mock('../platform/native', () => ({
 }));
 
 const deviceName = (time: string) => `ReelForge-automatic-backup-2026-12-${time}-${'a'.repeat(32)}.rfbackup`;
+const temporaryName = (time: string, marker = 'b') =>
+  `ReelForge-automatic-backup-2026-12-${time}-${marker.repeat(32)}.rfbackup.writing`;
+const temporaryPath = (time: string, marker = 'b') =>
+  `ReelForge/${AUTOMATIC_BACKUP_NATIVE_DIRECTORY}/${temporaryName(time, marker)}`;
 const legacyDeviceName = (time: string) => `ReelForge-automatic-backup-2026-12-${time}.rfbackup`;
 const devicePath = (time: string) => `ReelForge/${AUTOMATIC_BACKUP_NATIVE_DIRECTORY}/${deviceName(time)}`;
 const cloudPath = (slot: number, actor = 'stable-install') =>
@@ -59,14 +68,31 @@ describe('automatic backup ownership', () => {
     expect(isAutomaticBackupFileName('ReelForge-backup-2026-12-18-2305.rfbackup')).toBe(false);
   });
 
+  it('keeps run names distinct after a clock rollback and for concurrent app instances', () => {
+    const names = [
+      automaticBackupFileName(new Date(2026, 11, 18, 23, 5)),
+      automaticBackupFileName(new Date(2026, 11, 17, 23, 5)),
+      ...Array.from({ length: 3 }, () => automaticBackupFileName(new Date(2026, 11, 18, 23, 5))),
+    ];
+    expect(new Set(names).size).toBe(names.length);
+  });
+
   it('recognizes only scheduled paths in native storage and the bounded Azure slots', () => {
     const device = devicePath('18-2305');
+    const temporary = temporaryPath('18-2305');
     const cloud = cloudPath(1);
 
     expect(isOwnedAutomaticBackupPath('device', device)).toBe(true);
     expect(isOwnedAutomaticBackupPath('device', `${device}.writing`)).toBe(false);
+    expect(isAutomaticBackupTemporaryFileName(temporaryName('18-2305'))).toBe(true);
+    expect(isOwnedAutomaticBackupTemporaryPath('device', temporary)).toBe(true);
+    expect(isOwnedAutomaticBackupTemporaryPath('azure', temporary)).toBe(false);
     expect(isOwnedAutomaticBackupPath('device', 'ReelForge/Backups/ReelForge-backup-2026-12-18-2305.rfbackup')).toBe(false);
     expect(isOwnedAutomaticBackupPath('device', `ReelForge/Backups/io.github.monicariverawork.reelforge.experimental/${deviceName('18-2305')}`)).toBe(false);
+    expect(isOwnedAutomaticBackupTemporaryPath(
+      'device',
+      `ReelForge/Backups/io.github.monicariverawork.reelforge.experimental/${temporaryName('18-2305')}`,
+    )).toBe(false);
     expect(isOwnedAutomaticBackupPath('device', `ReelForge/Elsewhere/${deviceName('18-2305')}`)).toBe(false);
     expect(isOwnedAutomaticBackupPath('azure', cloud)).toBe(true);
     expect(isOwnedAutomaticBackupPath('azure', cloud.replace('slot-1', 'manual'))).toBe(false);
@@ -166,6 +192,33 @@ describe('automatic backup retention planning', () => {
       expect(remove).not.toHaveBeenCalled();
     });
   });
+
+  it('reclaims only stale owned temporary files and keeps recent, unknown and active writers', () => {
+    const now = Date.parse('2026-12-20T00:00:00Z');
+    const stale = temporaryPath('18-0001', 'b');
+    const boundary = temporaryPath('18-0002', 'c');
+    const recent = temporaryPath('18-0003', 'd');
+    const future = temporaryPath('18-0004', 'e');
+    const unknown = temporaryPath('18-0005', 'f');
+    const active = temporaryPath('18-0006', '0');
+    const protectedTemporary = `${devicePath('18-2305')}.writing`;
+    const manual = `ReelForge/${AUTOMATIC_BACKUP_NATIVE_DIRECTORY}/ReelForge-backup-2026-12-18-0000.rfbackup.writing`;
+
+    expect(planAutomaticBackupTemporaryCleanup('device', [
+      { path: boundary, modified: now - AUTOMATIC_BACKUP_TEMP_STALE_AFTER_MS },
+      { path: recent, modified: now - AUTOMATIC_BACKUP_TEMP_STALE_AFTER_MS + 1 },
+      { path: stale, modified: 1 },
+      { path: future, modified: now + 1 },
+      { path: unknown, modified: 0 },
+      { path: active, modified: 1 },
+      { path: protectedTemporary, modified: 1 },
+      { path: manual, modified: 1 },
+      { path: `ReelForge/Backups/foreign.package/${temporaryName('18-0007')}`, modified: 1 },
+      { path: devicePath('18-0008'), modified: 1 },
+      { path: stale, modified: null },
+    ], { now, activePaths: [active, protectedTemporary] })).toEqual([stale, boundary]);
+    expect(planAutomaticBackupTemporaryCleanup('azure', [{ path: stale, modified: 1 }], { now })).toEqual([]);
+  });
 });
 
 describe('best-effort automatic backup cleanup', () => {
@@ -214,31 +267,60 @@ describe('best-effort automatic backup cleanup', () => {
 });
 
 describe('automatic backup storage adapters', () => {
-  it('lists and deletes only marked files in the package-scoped Documents backup directory', async () => {
+  it('deletes completed and stale temporary files without counting temporary files toward retention', async () => {
     const newest = deviceName('18-2305');
+    const now = 10 * AUTOMATIC_BACKUP_TEMP_STALE_AFTER_MS;
+    const staleTemporary = temporaryName('18-0005', 'b');
+    const activeTemporary = temporaryName('18-0006', 'c');
     fake.nativeEntries = [
       { name: newest, type: 'file', mtime: 4 },
       { name: deviceName('18-0003'), type: 'file', mtime: 3 },
       { name: deviceName('18-0002'), type: 'file', mtime: 2 },
       { name: deviceName('18-0001'), type: 'file', mtime: 1 },
-      { name: `${deviceName('18-0005')}.writing`, type: 'file', mtime: 5 },
-      { name: `${deviceName('18-0006')}.writing`, type: 'file', mtime: 6 },
+      { name: staleTemporary, type: 'file', mtime: now - AUTOMATIC_BACKUP_TEMP_STALE_AFTER_MS - 1 },
+      { name: activeTemporary, type: 'file', mtime: now - AUTOMATIC_BACKUP_TEMP_STALE_AFTER_MS + 1 },
       { name: 'ReelForge-backup-2026-12-18-2304.rfbackup', type: 'file', mtime: 99 },
       { name: 'folder', type: 'directory', mtime: 100 },
     ];
 
-    const result = await retainNativeAutomaticBackups(newest);
+    const result = await retainNativeAutomaticBackups(newest, { now });
 
     expect(fake.nativeList).toHaveBeenCalledWith(`ReelForge/${AUTOMATIC_BACKUP_NATIVE_DIRECTORY}`);
-    expect(fake.nativeRemove).toHaveBeenCalledTimes(1);
+    expect(fake.nativeRemove).toHaveBeenCalledTimes(2);
     expect(fake.nativeRemove).toHaveBeenCalledWith(devicePath('18-0001'));
-    expect(fake.nativeRemove).not.toHaveBeenCalledWith(
-      `ReelForge/${AUTOMATIC_BACKUP_NATIVE_DIRECTORY}/${deviceName('18-0005')}.writing`,
+    expect(fake.nativeRemove).toHaveBeenCalledWith(
+      `ReelForge/${AUTOMATIC_BACKUP_NATIVE_DIRECTORY}/${staleTemporary}`,
     );
     expect(fake.nativeRemove).not.toHaveBeenCalledWith(
-      `ReelForge/${AUTOMATIC_BACKUP_NATIVE_DIRECTORY}/${deviceName('18-0006')}.writing`,
+      `ReelForge/${AUTOMATIC_BACKUP_NATIVE_DIRECTORY}/${activeTemporary}`,
     );
+    expect(result.deletedPaths).toEqual([
+      devicePath('18-0001'),
+      `ReelForge/${AUTOMATIC_BACKUP_NATIVE_DIRECTORY}/${staleTemporary}`,
+    ]);
     expect(result.complete).toBe(true);
+  });
+
+  it('cleans stale package-owned temporary writes even before another backup is published', async () => {
+    const now = 10 * AUTOMATIC_BACKUP_TEMP_STALE_AFTER_MS;
+    const stale = temporaryName('18-0001');
+    const recent = temporaryName('18-0002', 'c');
+    fake.nativeEntries = [
+      { name: stale, type: 'file', mtime: now - AUTOMATIC_BACKUP_TEMP_STALE_AFTER_MS - 1 },
+      { name: recent, type: 'file', mtime: now - AUTOMATIC_BACKUP_TEMP_STALE_AFTER_MS + 1 },
+      { name: deviceName('18-0000'), type: 'file', mtime: 1 },
+      { name: 'ReelForge-automatic-backup-2026-12-18-0003.rfbackup.writing', type: 'file', mtime: 1 },
+      { name: 'ReelForge-backup-2026-12-18-0004.rfbackup.writing', type: 'file', mtime: 1 },
+      { name: 'ReelForge-backup-2026-12-18-0005.rfbackup', type: 'file', mtime: 1 },
+    ];
+
+    await expect(cleanupStaleNativeAutomaticBackupTemps({ now })).resolves.toMatchObject({
+      complete: true,
+      deletedPaths: [`ReelForge/${AUTOMATIC_BACKUP_NATIVE_DIRECTORY}/${stale}`],
+      issues: [],
+    });
+    expect(fake.nativeRemove).toHaveBeenCalledOnce();
+    expect(fake.nativeRemove).toHaveBeenCalledWith(`ReelForge/${AUTOMATIC_BACKUP_NATIVE_DIRECTORY}/${stale}`);
   });
 
   it('rejects invalid protected names before listing or deleting package files', async () => {

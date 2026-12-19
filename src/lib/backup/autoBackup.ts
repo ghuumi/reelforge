@@ -33,6 +33,7 @@ import {
   AUTOMATIC_BACKUP_NATIVE_DIRECTORY,
   automaticBackupCloudPath,
   automaticBackupFileName,
+  cleanupStaleNativeAutomaticBackupTemps,
   retainNativeAutomaticBackups,
   type AutomaticBackupRetentionResult,
 } from './autoBackupRetention';
@@ -165,6 +166,10 @@ export async function runAutomaticBackupIfDue(options: AutomaticBackupOptions = 
     releaseWakeLock = holdWakeLock();
     await flushSaveChecked();
     ensureDestination();
+    if (!cloud) {
+      await cleanupStaleNativeAutomaticBackupTemps();
+      ensureDestination();
+    }
     // The Android startup recovery merge can add local records after the app first opens.
     // Await the same serialized mirror job so an automatic archive cannot beat that merge.
     const recovery = await waitForRecovery(syncNativeLibrary(), options.signal).catch((error: unknown) => {

@@ -18,6 +18,7 @@ const harness = vi.hoisted(() => ({
   upload: vi.fn(),
   save: vi.fn(),
   retain: vi.fn(),
+  cleanup: vi.fn(),
   mark: vi.fn(),
   markIncomplete: vi.fn(),
   hold: vi.fn(),
@@ -69,6 +70,7 @@ vi.mock('../../state/editor/store', () => ({ flushSaveChecked: harness.flush, to
 vi.mock('./backupActivity', () => ({ claimBackupActivityCoordinated: harness.claim }));
 vi.mock('./autoBackupRetention', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./autoBackupRetention')>()),
+  cleanupStaleNativeAutomaticBackupTemps: harness.cleanup,
   retainNativeAutomaticBackups: harness.retain,
 }));
 
@@ -108,6 +110,12 @@ beforeEach(() => {
   harness.writeBackup.mockResolvedValue(summary);
   harness.save.mockImplementation(async (_blob: Blob, name: string) => `Documents/ReelForge/${name}`);
   harness.upload.mockImplementation(async (_connection: unknown, _blob: Blob, name: string) => ({ blobName: name, size: 6 }));
+  harness.cleanup.mockResolvedValue({
+    destination: 'device',
+    complete: true,
+    deletedPaths: [],
+    issues: [],
+  });
   harness.retain.mockResolvedValue({
     destination: 'device',
     protectedPath: `ReelForge/${AUTOMATIC_BACKUP_NATIVE_DIRECTORY}/ReelForge-automatic-backup-2026-12-18-2300.rfbackup`,
@@ -178,6 +186,9 @@ describe('running an automatic backup', () => {
     expect(onStart).toHaveBeenCalledOnce();
     expect(harness.flush).toHaveBeenCalledTimes(2);
     expect(harness.sync).toHaveBeenCalledWith();
+    expect(harness.cleanup).toHaveBeenCalledOnce();
+    expect(harness.cleanup.mock.invocationCallOrder[0]).toBeLessThan(harness.sync.mock.invocationCallOrder[0]);
+    expect(harness.cleanup.mock.invocationCallOrder[0]).toBeLessThan(harness.writeBackup.mock.invocationCallOrder[0]);
     expect(harness.writeBackup).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ files: true }));
     expect(harness.save).toHaveBeenCalledWith(
       expect.any(Blob),
@@ -190,14 +201,28 @@ describe('running an automatic backup', () => {
     expect(harness.releaseActivity).toHaveBeenCalledOnce();
   });
 
-  it('uses a different device path when another run starts in the same minute', async () => {
+  it('uses different device paths after clock rollback and across independent runs', async () => {
     await runAutomaticBackupIfDue({ now: NOW });
+    await runAutomaticBackupIfDue({ now: NOW - 365 * 24 * 60 * 60 * 1000 });
     await runAutomaticBackupIfDue({ now: NOW });
 
-    const first = harness.save.mock.calls[0][1] as string;
-    const second = harness.save.mock.calls[1][1] as string;
-    expect(first).not.toBe(second);
-    expect(harness.retain.mock.calls.map(([name]) => `${AUTOMATIC_BACKUP_NATIVE_DIRECTORY}/${name}`)).toEqual([first, second]);
+    const paths = harness.save.mock.calls.map((call) => call[1] as string);
+    expect(new Set(paths).size).toBe(paths.length);
+    expect(harness.retain.mock.calls.map(([name]) => `${AUTOMATIC_BACKUP_NATIVE_DIRECTORY}/${name}`))
+      .toEqual(expect.arrayContaining(paths));
+  });
+
+  it('continues saving when stale temporary cleanup could not complete', async () => {
+    harness.cleanup.mockResolvedValue({
+      destination: 'device',
+      complete: false,
+      deletedPaths: [],
+      issues: [{ operation: 'list', message: 'permission denied' }],
+    });
+
+    await expect(runAutomaticBackupIfDue({ now: NOW })).resolves.toMatchObject({ kind: 'saved' });
+    expect(harness.writeBackup).toHaveBeenCalledOnce();
+    expect(harness.save).toHaveBeenCalledOnce();
   });
 
   it('does not mark or prune backups when device publication fails', async () => {
@@ -223,6 +248,7 @@ describe('running an automatic backup', () => {
       expect.objectContaining({ signal: undefined }),
     );
     expect(harness.save).not.toHaveBeenCalled();
+    expect(harness.cleanup).not.toHaveBeenCalled();
     expect(harness.retain).not.toHaveBeenCalled();
   });
 

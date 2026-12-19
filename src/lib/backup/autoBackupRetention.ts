@@ -2,7 +2,7 @@ import type { AutoBackupIntervalDays } from './autoBackupSettings';
 import { AUTO_BACKUP_DAY_MS } from './autoBackupSettings';
 import { bytesToHex } from '../shared/bytes';
 import { backupFileName } from './backup';
-import { NATIVE_BACKUP_DIRECTORY } from '../platform/nativePaths';
+import { NATIVE_BACKUP_DIRECTORY, NATIVE_STORAGE_ROOT } from '../platform/nativePaths';
 
 /** Full automatic archives are kept to three; the archive that just succeeded is always one of them. */
 export const AUTOMATIC_BACKUP_KEEP_COUNT = 3;
@@ -11,9 +11,12 @@ export const AUTOMATIC_BACKUP_FILE_PREFIX = 'ReelForge-automatic-backup-';
 const MANUAL_BACKUP_FILE_PREFIX = 'ReelForge-backup-';
 const AUTOMATIC_BACKUP_FILE = /^ReelForge-automatic-backup-\d{4}-\d{2}-\d{2}-\d{4}(?:-[0-9a-f]{32})?\.rfbackup$/;
 const OWNED_AUTOMATIC_BACKUP_FILE = /^ReelForge-automatic-backup-\d{4}-\d{2}-\d{2}-\d{4}-[0-9a-f]{32}\.rfbackup$/;
+const OWNED_AUTOMATIC_BACKUP_TEMPORARY_FILE = /^ReelForge-automatic-backup-\d{4}-\d{2}-\d{2}-\d{4}-[0-9a-f]{32}\.rfbackup\.writing$/;
 const AUTOMATIC_CLOUD_BLOB_FILE = /^slot-[0-2]\.rfbackup$/;
 export const AUTOMATIC_BACKUP_CLOUD_PREFIX = 'reelforge/backups/automatic/';
-export const AUTOMATIC_BACKUP_NATIVE_DIRECTORY = NATIVE_BACKUP_DIRECTORY.slice('ReelForge/'.length);
+export const AUTOMATIC_BACKUP_NATIVE_DIRECTORY = NATIVE_BACKUP_DIRECTORY.slice(`${NATIVE_STORAGE_ROOT}/`.length);
+/** A process-stopped write is safe to reclaim only after this much inactivity. */
+export const AUTOMATIC_BACKUP_TEMP_STALE_AFTER_MS = 60 * 60 * 1000;
 
 export type AutomaticBackupDestination = 'azure' | 'device';
 
@@ -38,9 +41,24 @@ export interface AutomaticBackupRetentionResult {
   issues: AutomaticBackupRetentionIssue[];
 }
 
+export interface AutomaticBackupTemporaryCleanupResult {
+  destination: 'device';
+  complete: boolean;
+  deletedPaths: string[];
+  issues: AutomaticBackupRetentionIssue[];
+}
+
 export interface AutomaticBackupRetentionPlan {
   keptPaths: string[];
   deletePaths: string[];
+}
+
+export interface AutomaticBackupRetentionOptions {
+  now?: number;
+}
+
+export interface AutomaticBackupTemporaryCleanupOptions extends AutomaticBackupRetentionOptions {
+  activePaths?: readonly string[];
 }
 
 /** Gives scheduled archives an ownership marker while retaining the ordinary backup date convention. */
@@ -70,13 +88,23 @@ export function isAutomaticBackupFileName(name: string): boolean {
   return !name.includes('/') && !name.includes('\\') && AUTOMATIC_BACKUP_FILE.test(name);
 }
 
+export function isAutomaticBackupTemporaryFileName(name: string): boolean {
+  return !name.includes('/') && !name.includes('\\') && OWNED_AUTOMATIC_BACKUP_TEMPORARY_FILE.test(name);
+}
+
 /** Recognizes only paths this app creates for scheduled archives, never ordinary manual backups. */
 export function isOwnedAutomaticBackupPath(destination: AutomaticBackupDestination, path: string): boolean {
   if (destination === 'device') {
-    const prefix = `ReelForge/${AUTOMATIC_BACKUP_NATIVE_DIRECTORY}/`;
+    const prefix = `${NATIVE_BACKUP_DIRECTORY}/`;
     return path.startsWith(prefix) && OWNED_AUTOMATIC_BACKUP_FILE.test(path.slice(prefix.length));
   }
   return cloudActorScope(path) !== null;
+}
+
+export function isOwnedAutomaticBackupTemporaryPath(destination: AutomaticBackupDestination, path: string): boolean {
+  if (destination !== 'device') return false;
+  const prefix = `${NATIVE_BACKUP_DIRECTORY}/`;
+  return path.startsWith(prefix) && OWNED_AUTOMATIC_BACKUP_TEMPORARY_FILE.test(path.slice(prefix.length));
 }
 
 function compareText(left: string, right: string): number {
@@ -86,7 +114,13 @@ function compareText(left: string, right: string): number {
 function namedBackupTime(path: string): number {
   const match = /ReelForge-automatic-backup-(\d{4})-(\d{2})-(\d{2})-(\d{2})(\d{2})(?:-[0-9a-f]{32})?\.rfbackup$/.exec(path);
   if (!match) return Number.NEGATIVE_INFINITY;
-  return Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]), Number(match[4]), Number(match[5]));
+  return new Date(
+    Number(match[1]),
+    Number(match[2]) - 1,
+    Number(match[3]),
+    Number(match[4]),
+    Number(match[5]),
+  ).getTime();
 }
 
 function modifiedTime(archive: AutomaticBackupArchive): number {
@@ -115,7 +149,7 @@ function cloudActorScope(path: string): string | null {
 }
 
 /**
- * Keeps the protected archive plus the newest owned archives. A timestamp in the ownership marker is
+ * Keeps the protected archive plus the newest owned archives. The timestamp portion of a name is
  * the fallback for a missing mtime; ties and cleanup order use the path for a stable sequence.
  */
 export function planAutomaticBackupRetention(
@@ -145,6 +179,34 @@ export function planAutomaticBackupRetention(
   };
 }
 
+/** Selects only owned, sufficiently inactive temporary files; they never count toward completed retention. */
+export function planAutomaticBackupTemporaryCleanup(
+  destination: AutomaticBackupDestination,
+  archives: AutomaticBackupArchive[],
+  options: AutomaticBackupTemporaryCleanupOptions = {},
+): string[] {
+  if (destination !== 'device') return [];
+  const now = options.now ?? Date.now();
+  if (!Number.isFinite(now)) return [];
+  const activePaths = new Set(options.activePaths ?? []);
+  const cutoff = now - AUTOMATIC_BACKUP_TEMP_STALE_AFTER_MS;
+  const unique = new Map<string, number>();
+  for (const archive of archives) {
+    if (!isOwnedAutomaticBackupTemporaryPath(destination, archive.path)
+      || activePaths.has(archive.path)
+      || archive.modified === null
+      || !Number.isFinite(archive.modified)
+      || archive.modified <= 0) continue;
+    const current = unique.get(archive.path);
+    if (current === undefined || archive.modified > current) unique.set(archive.path, archive.modified);
+  }
+  return [...unique]
+    .filter(([, modified]) => modified <= cutoff)
+    .sort(([leftPath, leftModified], [rightPath, rightModified]) =>
+      leftModified - rightModified || compareText(leftPath, rightPath))
+    .map(([path]) => path);
+}
+
 function describeError(error: unknown): { message: string; code?: string } {
   if (error && typeof error === 'object') {
     const value = error as { message?: unknown; code?: unknown };
@@ -166,6 +228,7 @@ export async function enforceAutomaticBackupRetention(
   destination: AutomaticBackupDestination,
   protectedPath: string,
   store: AutomaticBackupRetentionStore,
+  options: AutomaticBackupRetentionOptions = {},
 ): Promise<AutomaticBackupRetentionResult> {
   const base = { destination, protectedPath };
   if (!isOwnedAutomaticBackupPath(destination, protectedPath)) {
@@ -197,23 +260,65 @@ export async function enforceAutomaticBackupRetention(
   }
 
   const plan = planAutomaticBackupRetention(destination, archives, protectedPath);
+  const temporaryDeletePaths = planAutomaticBackupTemporaryCleanup(destination, archives, {
+    now: options.now,
+    activePaths: [`${protectedPath}.writing`],
+  });
+  const cleanup = await removeAutomaticBackupPaths([...plan.deletePaths, ...temporaryDeletePaths], store.remove);
+  return {
+    ...base,
+    complete: cleanup.issues.length === 0,
+    keptPaths: plan.keptPaths,
+    ...cleanup,
+  };
+}
+
+async function removeAutomaticBackupPaths(
+  paths: string[],
+  remove: (path: string) => Promise<void>,
+): Promise<{ deletedPaths: string[]; issues: AutomaticBackupRetentionIssue[] }> {
   const deletedPaths: string[] = [];
   const issues: AutomaticBackupRetentionIssue[] = [];
-  for (const path of plan.deletePaths) {
+  for (const path of paths) {
     try {
-      await store.remove(path);
+      await remove(path);
       deletedPaths.push(path);
     } catch (error) {
       issues.push({ operation: 'delete', path, ...describeError(error) });
     }
   }
-  return {
-    ...base,
-    complete: issues.length === 0,
-    keptPaths: plan.keptPaths,
-    deletedPaths,
-    issues,
-  };
+  return { deletedPaths, issues };
+}
+
+/** Reclaims stale interrupted device writes without touching a completed archive. */
+export async function cleanupStaleNativeAutomaticBackupTemps(
+  options: AutomaticBackupRetentionOptions = {},
+): Promise<AutomaticBackupTemporaryCleanupResult> {
+  const destination = 'device' as const;
+  const directory = NATIVE_BACKUP_DIRECTORY;
+  try {
+    const { nativeDirectory, nativeRemoveFile } = await import('../platform/native');
+    const entries = (await nativeDirectory(directory))
+      .filter((entry) => entry.type === 'file' && isAutomaticBackupTemporaryFileName(entry.name))
+      .map((entry) => ({ path: `${directory}/${entry.name}`, modified: entry.mtime }));
+    const cleanup = await removeAutomaticBackupPaths(
+      planAutomaticBackupTemporaryCleanup(destination, entries, options),
+      nativeRemoveFile,
+    );
+    return {
+      destination,
+      complete: cleanup.issues.length === 0,
+      ...cleanup,
+    };
+  } catch (error) {
+    const issue = describeError(error);
+    return {
+      destination,
+      complete: false,
+      deletedPaths: [],
+      issues: [{ operation: 'list', ...issue }],
+    };
+  }
 }
 
 function failureResult(
@@ -234,9 +339,10 @@ function failureResult(
 /** Prunes only marked archives in this edition's package-scoped Documents directory. */
 export async function retainNativeAutomaticBackups(
   fileName: string,
+  options: AutomaticBackupRetentionOptions = {},
 ): Promise<AutomaticBackupRetentionResult> {
   const destination = 'device' as const;
-  const directory = `ReelForge/${AUTOMATIC_BACKUP_NATIVE_DIRECTORY}`;
+  const directory = NATIVE_BACKUP_DIRECTORY;
   const protectedPath = `${directory}/${fileName}`;
   if (!isOwnedAutomaticBackupPath(destination, protectedPath)) {
     return failureResult(destination, protectedPath, [{
@@ -249,10 +355,11 @@ export async function retainNativeAutomaticBackups(
     const { nativeDirectory, nativeRemoveFile } = await import('../platform/native');
     return await enforceAutomaticBackupRetention(destination, protectedPath, {
       list: async () => (await nativeDirectory(directory))
-        .filter((entry) => entry.type === 'file' && isAutomaticBackupFileName(entry.name))
+        .filter((entry) => entry.type === 'file' &&
+          (isAutomaticBackupFileName(entry.name) || isAutomaticBackupTemporaryFileName(entry.name)))
         .map((entry) => ({ path: `${directory}/${entry.name}`, modified: entry.mtime })),
       remove: nativeRemoveFile,
-    });
+    }, options);
   } catch (error) {
     return failureResult(destination, protectedPath, [{ operation: 'list', ...describeError(error) }]);
   }

@@ -22,6 +22,7 @@ import {
   nativeWriteFile,
   requestNativeDocumentsPermission,
 } from './native';
+import { NATIVE_BACKUP_DIRECTORY } from './nativePaths';
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
@@ -142,7 +143,7 @@ vi.mock('@capacitor/share', () => ({
 }));
 
 describe('publishing an automatic backup', () => {
-  const name = 'Backups/ReelForge-automatic-backup-2026-12-18-2305-0123456789abcdef0123456789abcdef.rfbackup';
+  const name = `${NATIVE_BACKUP_DIRECTORY.slice('ReelForge/'.length)}/ReelForge-automatic-backup-2026-12-18-2305-0123456789abcdef0123456789abcdef.rfbackup`;
   const path = `ReelForge/${name}`;
   const temp = `${path}.writing`;
 
@@ -195,6 +196,17 @@ describe('publishing an automatic backup', () => {
     await expect(nativeSaveAtomic(new Blob(['backup']), name)).rejects.toThrow('Could not rename');
     expect(fake.saved).not.toContain(path);
     expect(fake.saved).not.toContain(temp);
+  });
+
+  it('leaves an existing complete archive untouched when publication fails', async () => {
+    fake.saved = [path];
+    fake.contents[path] = btoa('previous');
+    fake.renameFails = true;
+
+    await expect(nativeSaveAtomic(new Blob(['replacement']), name)).rejects.toThrow('Could not rename');
+    expect(fake.saved).toContain(path);
+    expect(fake.saved).not.toContain(temp);
+    expect(atob(fake.contents[path]!)).toBe('previous');
   });
 
   it('accepts a failed final index only when the published file is readable and complete', async () => {

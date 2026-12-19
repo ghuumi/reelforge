@@ -142,10 +142,11 @@ describes how those contracts cooperate.
   keeps three marked Android archives with collision-resistant per-run names,
   publishing them only after a temporary write completes, and uses three fixed
   atomic Azure overwrite slots, without requiring List or Delete permission.
-  Legacy/unscoped Android archives and Azure slots are preserved. Automatic
-  `.writing` temp files are not reclaimed: the public Documents filesystem exposes
-  no cross-origin/process writer lock, and age cannot establish that a writer is
-  inactive. Startup,
+  Legacy/unscoped Android archives and Azure slots are preserved. Before a
+  device write, and again after successful publication, retention reclaims only
+  exact package-owned automatic `.writing` names whose mtime is at least one
+  hour old. Recent, future, or unknown-age temporary files are left alone and
+  never count toward the three completed archives. Startup,
   resume, connectivity, cloud-connection and setting changes can trigger a
   check; hidden pages and unavailable destinations wait, and failures back off
   without silently retrying in a loop.

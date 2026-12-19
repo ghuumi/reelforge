@@ -600,7 +600,7 @@ function blobUrl(connection: AzureBlobConnection, name: string): URL {
   return url;
 }
 
-function uniqueUploadBlockPrefix(): string {
+function uniqueUploadBlockPrefix(): Uint8Array {
   let value: string;
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     value = crypto.randomUUID().replace(/-/g, '');
@@ -608,11 +608,19 @@ function uniqueUploadBlockPrefix(): string {
     value = `${Date.now().toString(16)}${Math.random().toString(16).slice(2)}${Math.random().toString(16).slice(2)}`.slice(-32);
   }
   const hex = value.padStart(32, '0').slice(0, 32);
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  const prefix = Uint8Array.from({ length: 6 }, (_, index) => parseInt(hex.slice(index * 2, index * 2 + 2), 16));
+  // Legacy IDs were eight ASCII digits. Keep the decoded width at eight bytes while making
+  // namespaced IDs unable to collide with a block staged by that older upload format.
+  prefix[0] = 0x80 | (prefix[0] & 0x7f);
+  return prefix;
 }
 
-function blockId(value: string): string {
-  return btoa(value);
+function blockId(prefix: Uint8Array, index: number): string {
+  const bytes = new Uint8Array(8);
+  bytes.set(prefix);
+  bytes[6] = index >>> 8;
+  bytes[7] = index;
+  return btoa(String.fromCharCode(...bytes));
 }
 
 const DROPPED = 'The connection to Azure dropped and didn\u2019t come back. Check the connection and try again.';
@@ -692,8 +700,11 @@ function whenReachable(signal?: AbortSignal): Promise<void> {
   });
 }
 
-/** Runs one request, sending it again after a dropped connection or a busy server. Each block and the commit can be repeated safely. */
-async function withRetries(work: () => Promise<void>, options: UploadOptions): Promise<void> {
+/** Runs one request again after a dropped connection or a busy server. */
+async function withRetries<T>(
+  work: () => Promise<T>,
+  options: Pick<UploadOptions, 'signal' | 'onRetry'>,
+): Promise<T> {
   for (let attempt = 1; ; attempt++) {
     try {
       return await work();
@@ -754,7 +765,7 @@ export async function uploadAzureBlobAt(
   for (let index = 0; index < blocks; index++) {
     throwIfAborted(options.signal);
     const chunk = blob.slice(index * BLOCK_BYTES, Math.min(blob.size, (index + 1) * BLOCK_BYTES));
-    const id = blockId(`${uploadPrefix}:${String(index).padStart(8, '0')}`);
+    const id = blockId(uploadPrefix, index);
     ids.push(id);
     const blockUrl = new URL(target);
     blockUrl.searchParams.set('comp', 'block');
@@ -790,6 +801,7 @@ export async function uploadAzureBlobAt(
 
 const LIST_PAGE = 200;
 const DOWNLOAD_CHUNK = 4 * 1024 * 1024;
+const DOWNLOAD_VERSION_RETRIES = 2;
 /** Streamed bytes are folded into a Blob this often, so a big file isn't held in the JavaScript heap. */
 const FLUSH_BYTES = 8 * 1024 * 1024;
 
@@ -849,6 +861,12 @@ export interface DownloadOptions {
   onProgress?: (progress: DownloadProgress) => void;
 }
 
+function reportDownloadProgress(options: DownloadOptions, received: number, total: number): void {
+  throwIfAborted(options.signal);
+  options.onProgress?.({ received, total });
+  throwIfAborted(options.signal);
+}
+
 /** Listing needs Azure's List permission. A SAS says so in `sp`; a signed-in user's role is checked by Azure. */
 export function canListCloudFiles(connection: AzureBlobConnection): boolean {
   if (connection.auth === 'microsoft') return true;
@@ -879,7 +897,7 @@ function transferError(status: number, connection: AzureBlobConnection, action: 
       { code: 'not-found' },
     );
   }
-  if (status === 429 || status >= 500) {
+  if (status === 408 || status === 429 || status >= 500) {
     return new CloudStorageError('Azure Storage is busy or temporarily unavailable. Try again in a moment.', { code: 'unavailable' });
   }
   return new CloudStorageError(`Azure Storage returned HTTP ${status}. Check the container permissions and CORS settings.`);
@@ -987,7 +1005,7 @@ async function streamBlob(connection: AzureBlobConnection, url: URL, options: Do
   const total = Number(response.headers.get('content-length')) || options.size || 0;
   if (!response.body) {
     const whole = await response.blob();
-    options.onProgress?.({ received: whole.size, total: whole.size });
+    reportDownloadProgress(options, whole.size, whole.size);
     return new Blob([whole], { type });
   }
 
@@ -1009,7 +1027,7 @@ async function streamBlob(connection: AzureBlobConnection, url: URL, options: Do
         queued = [];
         queuedBytes = 0;
       }
-      options.onProgress?.({ received, total });
+      reportDownloadProgress(options, received, total);
     }
   } finally {
     void reader.cancel().catch(() => undefined);
@@ -1017,46 +1035,128 @@ async function streamBlob(connection: AzureBlobConnection, url: URL, options: Do
   return queued.length ? new Blob([saved, ...queued], { type }) : saved;
 }
 
+function strongETag(value: string | null): string | null {
+  const tag = value?.trim() ?? '';
+  return tag.length >= 2 && tag.startsWith('"') && tag.endsWith('"') && !tag.slice(1, -1).includes('"')
+    ? tag
+    : null;
+}
+
+interface ContentRange {
+  start: number;
+  end: number;
+  total: number | null;
+}
+
+function parseContentRange(value: string | null): ContentRange | null {
+  const match = /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i.exec(value?.trim() ?? '');
+  if (!match) return null;
+  const start = Number(match[1]);
+  const end = Number(match[2]);
+  const total = match[3] === '*' ? null : Number(match[3]);
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end < start) return null;
+  if (total !== null && (!Number.isSafeInteger(total) || total <= end)) return null;
+  return { start, end, total };
+}
+
+const DOWNLOAD_CHANGED =
+  'This file changed while it was downloading. Refresh the list and try again.';
+const DOWNLOAD_RANGE_INVALID =
+  'Azure returned inconsistent byte ranges while downloading this file. Try again.';
+const DOWNLOAD_ETAG_MISSING =
+  'Azure did not provide a strong ETag for this file, so it cannot be safely downloaded in ranges. Refresh the list and try again.';
+
 /**
  * The Android bridge returns a whole response as one base64 string, so a big file is asked for in
  * 4 MiB ranges. A server that ignores the range sends the whole file with a 200, which ends the loop.
  */
 async function fetchRanges(connection: AzureBlobConnection, url: URL, options: DownloadOptions): Promise<Blob> {
   const type = options.contentType || 'application/octet-stream';
-  let saved = new Blob([], { type });
-  let received = 0;
-  let total = options.size ?? 0;
-  for (;;) {
-    throwIfAborted(options.signal);
-    const last = (total > 0 ? Math.min(total, received + DOWNLOAD_CHUNK) : received + DOWNLOAD_CHUNK) - 1;
-    const response = await request(url, {
-      headers: { ...await requestHeaders(connection), Range: `bytes=${received}-${last}` },
-      signal: options.signal,
-    });
-    // A range starting at or past the end of the file: an empty file, or we already have all of it.
-    if (response.status === 416) break;
-    if (!response.ok) throw await azureFailure(response, connection, 'download');
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    if (response.status === 200) {
-      saved = new Blob([bytes], { type });
-      options.onProgress?.({ received: bytes.byteLength, total: bytes.byteLength });
-      break;
+  for (let versionRetry = 0; ; versionRetry++) {
+    let saved = new Blob([], { type });
+    let received = 0;
+    let total = options.size ?? 0;
+    let etag: string | null = null;
+    let changed = false;
+    for (;;) {
+      throwIfAborted(options.signal);
+      const last = (total > 0 ? Math.min(total, received + DOWNLOAD_CHUNK) : received + DOWNLOAD_CHUNK) - 1;
+      const conditionalETag: string | null = etag;
+      const response = await withRetries(async () => {
+        const headers: Record<string, string> = {
+          ...await requestHeaders(connection),
+          Range: `bytes=${received}-${last}`,
+        };
+        if (conditionalETag) headers['If-Match'] = conditionalETag;
+        const result = await request(url, { headers, signal: options.signal });
+        if (!result.ok && result.status !== 416 && !(conditionalETag && result.status === 412)) {
+          throw await azureFailure(result, connection, 'download');
+        }
+        return result;
+      }, options);
+
+      if (conditionalETag && response.status === 412) {
+        await response.body?.cancel().catch(() => undefined);
+        changed = true;
+        break;
+      }
+      // A range starting at or past the end of the file: an empty file, or we already have all of it.
+      if (response.status === 416) {
+        if (received > 0 && total > received) throw new CloudStorageError(DOWNLOAD_RANGE_INVALID);
+        return saved;
+      }
+      if (!response.ok) throw await azureFailure(response, connection, 'download');
+
+      const responseETag = strongETag(response.headers.get('etag'));
+      if (conditionalETag && responseETag && responseETag !== conditionalETag) {
+        await response.body?.cancel().catch(() => undefined);
+        changed = true;
+        break;
+      }
+
+      if (response.status === 200) {
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        throwIfAborted(options.signal);
+        saved = new Blob([bytes], { type });
+        reportDownloadProgress(options, bytes.byteLength, bytes.byteLength);
+        return saved;
+      }
+
+      const range = parseContentRange(response.headers.get('content-range'));
+      if (response.status !== 206 || !range || range.start !== received || range.end - range.start + 1 === 0) {
+        throw new CloudStorageError(DOWNLOAD_RANGE_INVALID);
+      }
+      if (conditionalETag && total > 0 && range.total !== null && range.total !== total) {
+        throw new CloudStorageError(DOWNLOAD_RANGE_INVALID);
+      }
+      const completesDownload = range.total !== null && range.end + 1 >= range.total;
+      if (!etag && !completesDownload) {
+        if (!responseETag) throw new CloudStorageError(DOWNLOAD_ETAG_MISSING);
+        etag = responseETag;
+      }
+      if (range.total !== null) total = range.total;
+
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      throwIfAborted(options.signal);
+      if (bytes.byteLength !== range.end - range.start + 1) throw new CloudStorageError(DOWNLOAD_RANGE_INVALID);
+      saved = new Blob([saved, bytes], { type });
+      received += bytes.byteLength;
+      reportDownloadProgress(options, received, total);
+      if (completesDownload) return saved;
     }
-    const size = /\/(\d+)\s*$/.exec(response.headers.get('content-range') ?? '');
-    if (size) total = Number(size[1]);
-    saved = new Blob([saved, bytes], { type });
-    received += bytes.byteLength;
-    options.onProgress?.({ received, total });
-    if (bytes.byteLength === 0 || (total > 0 ? received >= total : bytes.byteLength < DOWNLOAD_CHUNK)) break;
+
+    if (!changed) break;
+    if (versionRetry >= DOWNLOAD_VERSION_RETRIES) throw new CloudStorageError(DOWNLOAD_CHANGED);
+    reportDownloadProgress(options, 0, total);
   }
-  return saved;
+  throw new CloudStorageError(DOWNLOAD_CHANGED);
 }
 
 /** Downloads one blob with progress. Cancelling rejects with an `AbortError` and keeps nothing. */
 export async function downloadAzureBlob(connection: AzureBlobConnection, name: string, options: DownloadOptions = {}): Promise<Blob> {
   throwIfAborted(options.signal);
   if (options.size === 0) {
-    options.onProgress?.({ received: 0, total: 0 });
+    reportDownloadProgress(options, 0, 0);
     return new Blob([], { type: options.contentType || 'application/octet-stream' });
   }
   const url = blobUrl(connection, name);

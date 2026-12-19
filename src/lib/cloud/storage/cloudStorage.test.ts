@@ -572,6 +572,10 @@ describe('Azure requests', () => {
 
   it('uses disjoint block IDs for concurrent uploads to the same fixed blob', async () => {
     const calls: string[] = [];
+    const randomUUID = vi.fn()
+      .mockReturnValueOnce('00010203-0405-0607-0809-0a0b0c0d0e0f')
+      .mockReturnValueOnce('10111213-1415-1617-1819-1a1b1c1d1e1f');
+    vi.stubGlobal('crypto', { randomUUID });
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
       calls.push(String(input));
       return new Response(null, { status: 201 });
@@ -585,9 +589,10 @@ describe('Azure requests', () => {
       .filter(Boolean);
     expect(ids).toHaveLength(2);
     expect(ids[0]).not.toBe(ids[1]);
+    expect(ids.map((id) => atob(id).length)).toEqual([8, 8]);
   });
 
-  it('keeps fallback block IDs the same width as UUID-based IDs', async () => {
+  it('keeps fallback block IDs compatible with the legacy 8-byte width', async () => {
     const calls: string[] = [];
     vi.stubGlobal('crypto', {});
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
@@ -601,7 +606,31 @@ describe('Azure requests', () => {
       .filter((url) => url.includes('comp=block&'))
       .map((url) => atob(new URL(url).searchParams.get('blockid')!));
     expect(ids).toHaveLength(1);
-    expect(ids[0]).toHaveLength(45);
+    expect(ids[0]).toHaveLength(8);
+    expect(ids[0].charCodeAt(0)).toBeGreaterThanOrEqual(0x80);
+  });
+
+  it('keeps every block ID in an upload at the same decoded width', async () => {
+    const calls: string[] = [];
+    vi.stubGlobal('crypto', { randomUUID: () => '00010203-0405-0607-0809-0a0b0c0d0e0f' });
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      calls.push(String(input));
+      return new Response(null, { status: 201 });
+    }));
+
+    await uploadAzureBlobAt(
+      parseAzureContainerUrl(SAS),
+      new Blob([new Uint8Array(4 * 1024 * 1024 + 1)]),
+      'backups/shared.rfbackup',
+    );
+
+    const ids = calls
+      .filter((url) => url.includes('comp=block&'))
+      .map((url) => atob(new URL(url).searchParams.get('blockid')!));
+    expect(ids).toHaveLength(2);
+    expect(ids.map((id) => id.length)).toEqual([8, 8]);
+    expect(ids[0].slice(0, 6)).toBe(ids[1].slice(0, 6));
+    expect(ids[0]).not.toBe(ids[1]);
   });
 
   it('does not publish a blob when upload is cancelled between blocks', async () => {
@@ -867,13 +896,15 @@ describe('Azure downloads', () => {
       native();
       const source = new Uint8Array(4 * 1024 * 1024 + 100).map((_, i) => i % 251);
       const ranges: string[] = [];
+      const conditions: (string | null)[] = [];
       vi.mocked(nativeFetch).mockImplementation(async (_input, init) => {
         const [, from, to] = /bytes=(\d+)-(\d+)/.exec(new Headers(init?.headers).get('range') ?? '')!;
         ranges.push(`${from}-${to}`);
+        conditions.push(new Headers(init?.headers).get('if-match'));
         const end = Math.min(Number(to), source.length - 1);
         return new Response(source.slice(Number(from), end + 1), {
           status: 206,
-          headers: { 'content-range': `bytes ${from}-${end}/${source.length}` },
+          headers: { 'content-range': `bytes ${from}-${end}/${source.length}`, etag: '"stable"' },
         });
       });
       const progress: DownloadProgress[] = [];
@@ -883,6 +914,7 @@ describe('Azure downloads', () => {
       });
 
       expect(ranges).toEqual([`0-${4 * 1024 * 1024 - 1}`, `${4 * 1024 * 1024}-${source.length - 1}`]);
+      expect(conditions).toEqual([null, '"stable"']);
       expect(blob.type).toBe('video/mp4');
       const bytes = new Uint8Array(await blob.arrayBuffer());
       expect(bytes.length).toBe(source.length);
@@ -900,12 +932,154 @@ describe('Azure downloads', () => {
         const end = Math.min(Number(to), source.length - 1);
         return new Response(source.slice(Number(from), end + 1), {
           status: 206,
-          headers: { 'content-range': `bytes ${from}-${end}/${source.length}` },
+          headers: { 'content-range': `bytes ${from}-${end}/${source.length}`, etag: '"stable"' },
         });
       });
       const blob = await downloadAzureBlob(parseAzureContainerUrl(LIST_SAS), 'a.mp4');
       expect(blob.size).toBe(source.length);
       expect(ranges).toHaveLength(2);
+    });
+
+    it('continues partial range responses and pins each later request', async () => {
+      native();
+      const source = new Uint8Array([1, 2, 3, 4, 5, 6]);
+      const ranges: string[] = [];
+      const conditions: (string | null)[] = [];
+      vi.mocked(nativeFetch).mockImplementation(async (_input, init) => {
+        const headers = new Headers(init?.headers);
+        const [, from, to] = /bytes=(\d+)-(\d+)/.exec(headers.get('range') ?? '')!;
+        ranges.push(`${from}-${to}`);
+        conditions.push(headers.get('if-match'));
+        const end = Number(from) === 0 ? 1 : Number(to);
+        return new Response(source.slice(Number(from), end + 1), {
+          status: 206,
+          headers: { 'content-range': `bytes ${from}-${end}/${source.length}`, etag: '"stable"' },
+        });
+      });
+
+      const blob = await downloadAzureBlob(parseAzureContainerUrl(LIST_SAS), 'a.bin', { size: source.length });
+
+      expect(new Uint8Array(await blob.arrayBuffer())).toEqual(source);
+      expect(ranges).toEqual(['0-5', '2-5']);
+      expect(conditions).toEqual([null, '"stable"']);
+    });
+
+    it('restarts from the beginning after an ETag precondition fails', async () => {
+      native();
+      const oldBytes = new Uint8Array([1, 1, 1, 1, 1]);
+      const newBytes = new Uint8Array([2, 2, 2, 2, 2]);
+      let call = 0;
+      vi.mocked(nativeFetch).mockImplementation(async () => {
+        call++;
+        if (call === 1) {
+          return new Response(oldBytes.slice(0, 2), {
+            status: 206,
+            headers: { 'content-range': 'bytes 0-1/5', etag: '"old"' },
+          });
+        }
+        if (call === 2) return new Response(null, { status: 412 });
+        if (call === 3) {
+          return new Response(newBytes.slice(0, 3), {
+            status: 206,
+            headers: { 'content-range': 'bytes 0-2/5', etag: '"new"' },
+          });
+        }
+        return new Response(newBytes.slice(3), {
+          status: 206,
+          headers: { 'content-range': 'bytes 3-4/5', etag: '"new"' },
+        });
+      });
+      const progress: DownloadProgress[] = [];
+
+      const blob = await downloadAzureBlob(parseAzureContainerUrl(LIST_SAS), 'a.bin', {
+        size: 5, onProgress: (update) => progress.push(update),
+      });
+
+      expect(new Uint8Array(await blob.arrayBuffer())).toEqual(newBytes);
+      const calls = vi.mocked(nativeFetch).mock.calls;
+      expect(calls.map(([, init]) => new Headers(init?.headers).get('if-match'))).toEqual([
+        null, '"old"', null, '"new"',
+      ]);
+      expect(calls.map(([, init]) => new Headers(init?.headers).get('range'))).toEqual([
+        'bytes=0-4', 'bytes=2-4', 'bytes=0-4', 'bytes=3-4',
+      ]);
+      expect(progress).toEqual([
+        { received: 2, total: 5 },
+        { received: 0, total: 5 },
+        { received: 3, total: 5 },
+        { received: 5, total: 5 },
+      ]);
+    });
+
+    it.each([
+      ['missing', null],
+      ['weak', 'W/"weak"'],
+    ])('rejects a %s ETag before requesting another range', async (_kind, etag) => {
+      native();
+      vi.mocked(nativeFetch).mockImplementation(async () => new Response(new Uint8Array([1, 2]), {
+        status: 206,
+        headers: {
+          'content-range': 'bytes 0-1/5',
+          ...(etag ? { etag } : {}),
+        },
+      }));
+
+      await expect(downloadAzureBlob(parseAzureContainerUrl(LIST_SAS), 'a.bin', { size: 5 }))
+        .rejects.toThrow(/strong ETag/i);
+      expect(nativeFetch).toHaveBeenCalledOnce();
+    });
+
+    it('retries a dropped range without adding duplicate bytes or progress', async () => {
+      vi.useFakeTimers();
+      try {
+        native();
+        vi.mocked(nativeFetch)
+          .mockImplementationOnce(async () => new Response(new Uint8Array([1, 2]), {
+            status: 206,
+            headers: { 'content-range': 'bytes 0-1/5', etag: '"stable"' },
+          }))
+          .mockRejectedValueOnce(Object.assign(new Error('Software caused connection abort'), { code: 'SocketException' }))
+          .mockImplementationOnce(async () => new Response(new Uint8Array([3, 4, 5]), {
+            status: 206,
+            headers: { 'content-range': 'bytes 2-4/5', etag: '"stable"' },
+          }));
+        const progress: DownloadProgress[] = [];
+
+        const download = downloadAzureBlob(parseAzureContainerUrl(LIST_SAS), 'a.bin', {
+          size: 5, onProgress: (update) => progress.push(update),
+        });
+        await vi.runAllTimersAsync();
+        const blob = await download;
+
+        expect(new Uint8Array(await blob.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3, 4, 5]));
+        expect(nativeFetch).toHaveBeenCalledTimes(3);
+        expect(vi.mocked(nativeFetch).mock.calls.map(([, init]) => new Headers(init?.headers).get('if-match'))).toEqual([
+          null, '"stable"', '"stable"',
+        ]);
+        expect(progress).toEqual([{ received: 2, total: 5 }, { received: 5, total: 5 }]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('honours cancellation from a ranged download progress callback', async () => {
+      native();
+      vi.mocked(nativeFetch).mockImplementation(async () => new Response(new Uint8Array([1, 2]), {
+        status: 206,
+        headers: { 'content-range': 'bytes 0-1/2' },
+      }));
+      const controller = new AbortController();
+      const progress: DownloadProgress[] = [];
+
+      await expect(downloadAzureBlob(parseAzureContainerUrl(LIST_SAS), 'a.bin', {
+        size: 2,
+        signal: controller.signal,
+        onProgress: (update) => {
+          progress.push(update);
+          controller.abort();
+        },
+      })).rejects.toMatchObject({ name: 'AbortError' });
+      expect(progress).toEqual([{ received: 2, total: 2 }]);
     });
 
     it('takes the whole body when the server ignores the range', async () => {
@@ -997,6 +1171,7 @@ describe('Azure upload retries', () => {
     expect(blocks).toHaveLength(3);
     expect(new Set(blocks).size).toBe(2);
     expect(blocks).not.toContain(btoa('00000000'));
+    expect(blocks.map((id) => atob(id!)).every((id) => id.length === 8)).toBe(true);
     expect(retries).toEqual([expect.objectContaining({ attempt: 1, error: expect.objectContaining({ code: 'network' }) })]);
     const [commitUrl, commit] = vi.mocked(nativeFetch).mock.calls.at(-1)!;
     expect(String(commitUrl)).toContain('comp=blocklist');

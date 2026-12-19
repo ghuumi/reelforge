@@ -62,6 +62,33 @@ describe('editor durable saves', () => {
     expect(harness.saveProject.mock.calls[1][0]).toMatchObject({ name: 'Later' });
   });
 
+  it('waits for a newer edit queued behind an in-flight write before an unchecked read', async () => {
+    let resolveFirst!: () => void;
+    let resolveLater!: () => void;
+    harness.saveProject
+      .mockImplementationOnce(() => new Promise<void>((resolve) => { resolveFirst = resolve; }))
+      .mockImplementationOnce(() => new Promise<void>((resolve) => { resolveLater = resolve; }));
+
+    const project = newProject('Original');
+    useEditor.getState().open(project);
+    useEditor.getState().apply((draft) => { draft.name = 'First'; });
+    flushSave();
+    await vi.waitFor(() => expect(harness.saveProject).toHaveBeenCalledTimes(1));
+
+    let finished = false;
+    const drained = drainEditorSaveQueue().finally(() => { finished = true; });
+    useEditor.getState().apply((draft) => { draft.name = 'Queued during drain'; });
+    resolveFirst();
+
+    await vi.waitFor(() => expect(harness.saveProject).toHaveBeenCalledTimes(2));
+    expect(harness.saveProject.mock.calls[1][0]).toMatchObject({ name: 'Queued during drain' });
+    expect(finished).toBe(false);
+
+    resolveLater();
+    await drained;
+    expect(finished).toBe(true);
+  });
+
   it('advances the editor save version between serialized writes', async () => {
     const first = { clock: 10, actor: 'test' };
     const second = { clock: 11, actor: 'test' };
