@@ -160,7 +160,7 @@ vi.mock('../backup/backupStore', () => ({
 
 vi.mock('../build', () => ({ BUILD_ID: 'test' }));
 
-import { createLibraryManifest, LIBRARY_CHANGED_EVENT, sha256Hex } from './librarySnapshot';
+import { createLibraryManifest, LIBRARY_CHANGED_EVENT, parseLibraryManifest, sha256Hex } from './librarySnapshot';
 import {
   LIBRARY_SYNC_ERROR_EVENT,
   LIBRARY_SYNC_PROGRESS_EVENT,
@@ -243,7 +243,7 @@ describe('the chunked native recovery mirror', () => {
   });
   /** An older build's single-file backup: magic and format, inline media bytes, the JSON index, its length, magic. */
   const legacyBackup = (index: object, data = new Uint8Array()) => {
-    const json = new TextEncoder().encode(JSON.stringify({ app: 'reelforge', projects: [], folders: [], media: [], clips: [], settings: {}, ...index }));
+    const json = new TextEncoder().encode(JSON.stringify({ app: 'reelforge', format: 1, projects: [], folders: [], media: [], clips: [], settings: {}, ...index }));
     const magic = new TextEncoder().encode('RFBACKUP');
     const bytes = new Uint8Array(12 + data.length + json.length + 12);
     bytes.set(magic);
@@ -1664,6 +1664,87 @@ describe('the chunked native recovery mirror', () => {
     expect(fake.texts.get(NATIVE_LIBRARY_MANIFEST)).toContain('"app":"reelforge-library"');
   });
 
+  it('migrates an edited legacy library clip that has no folder field', async () => {
+    fake.binary.set(LEGACY_FILE, legacyBackup({
+      app: 'Reelly?',
+      clips: [{
+        meta: {
+          id: 'legacy-clip',
+          name: 'My edited clip',
+          kind: 'video',
+          mime: 'video/mp4',
+          fileName: 'edited.mp4',
+          size: 4,
+          duration: 1,
+          width: 720,
+          height: 1280,
+          start: 0,
+          end: 1,
+          createdAt: 3,
+        },
+        file: { offset: 12, size: 4, type: 'video/mp4' },
+        poster: null,
+      }],
+    }, new TextEncoder().encode('clip')));
+
+    await expect(syncNativeLibrary()).resolves.toMatchObject({ restored: 1, mirrored: true, records: 1 });
+    const restored = fake.local[0];
+    expect(restored).toMatchObject({
+      kind: 'clip',
+      id: 'legacy-clip',
+      deleted: false,
+      value: { name: 'My edited clip', folderId: null },
+    });
+    if (restored?.kind !== 'clip' || restored.deleted) throw new Error('Expected restored clip');
+    expect(await restored.blob.text()).toBe('clip');
+  });
+
+  it.each([2, null, '1', undefined])('rejects a legacy index with format %s before writing chunks', async (format) => {
+    fake.binary.set(LEGACY_FILE, legacyBackup({
+      format,
+      media: [{ asset: mediaAsset('old'), file: { offset: 12, size: 4, type: 'video/mp4' } }],
+    }, new Uint8Array([1, 2, 3, 4])));
+    await expect(syncNativeLibrary()).rejects.toThrow('previous recovery format is not supported');
+    expect(fake.writes).toEqual([]);
+    expect(fake.merged).toEqual([]);
+  });
+
+  it('retries the old migration marker and publishes local folderless clip edits without reviving tombstones', async () => {
+    const meta = {
+      id: 'legacy-clip', name: 'Local edit', kind: 'video' as const, mime: 'video/mp4',
+      fileName: 'local.mp4', size: 5, duration: 1, width: 720, height: 1280,
+      start: 0, end: 1, createdAt: 3, extra: 'preserved',
+    };
+    fake.local = [
+      { kind: 'clip', id: meta.id, deleted: false, version: { clock: 10, actor: fake.actor }, value: meta as unknown as Extract<LocalLibraryRecord, { kind: 'clip'; deleted: false }>['value'], blob: new Blob(['local'], { type: 'video/mp4' }), poster: null },
+      { kind: 'clip', id: 'deleted', deleted: true, version: { clock: 11, actor: fake.actor } },
+    ];
+    const backup = legacyBackup({
+      clips: [
+        { meta: { ...meta, name: 'Old backup' }, file: { offset: 12, size: 4, type: 'video/mp4' }, poster: null },
+        { meta: { ...meta, id: 'deleted' }, file: { offset: 12, size: 4, type: 'video/mp4' }, poster: null },
+        { meta: { ...meta, id: 'missing' }, file: { offset: 12, size: 4, type: 'video/mp4' }, poster: null },
+      ],
+    }, new TextEncoder().encode('old!'));
+    fake.binary.set(LEGACY_FILE, backup);
+    values.set('rf-library-imported-legacy-file-v2', `${backup.byteLength}:0`);
+
+    await expect(syncNativeLibrary()).resolves.toMatchObject({ restored: 1, mirrored: true, records: 3 });
+    expect(values.get('rf-library-imported-legacy-file-v3')).toBe(`${backup.byteLength}:0`);
+    expect(fake.merged.map((record) => record.id)).toEqual(['missing']);
+    const manifest = await parseLibraryManifest(fake.texts.get(NATIVE_LIBRARY_MANIFEST)!);
+    const clip = manifest.records.find((record) => record.id === meta.id);
+    expect(clip).toMatchObject({ kind: 'clip', deleted: false, value: { ...meta, folderId: null } });
+    if (!clip || clip.kind !== 'clip' || clip.deleted) throw new Error('Expected published clip');
+    expect(new TextDecoder().decode(fake.binary.get(clip.file.chunks[0].path))).toBe('local');
+    expect(manifest.records.find((record) => record.id === 'deleted')).toMatchObject({ deleted: true });
+    expect(manifest.records.find((record) => record.id === 'missing')).toMatchObject({ value: { folderId: null } });
+
+    fake.rangeReads = 0;
+    await syncNativeLibrary();
+    expect(fake.rangeReads).toBe(0);
+  });
+
   it('debounces durable changes and requeues a change that arrives during a mirror write', async () => {
     vi.useFakeTimers();
     class TestCustomEvent<T> extends Event {
@@ -2009,11 +2090,11 @@ describe('the chunked native recovery mirror', () => {
   });
 
   it('remembers a migrated backup in memory when storing its signature fails', async () => {
-    values.set('rf-library-imported-legacy-file-v2', 'stale');
+    values.set('rf-library-imported-legacy-file-v3', 'stale');
     vi.stubGlobal('localStorage', {
       getItem: storage.getItem,
       setItem: (key: string, value: string) => {
-        if (key === 'rf-library-imported-legacy-file-v2') throw new Error('QuotaExceededError');
+        if (key === 'rf-library-imported-legacy-file-v3') throw new Error('QuotaExceededError');
         storage.setItem(key, value);
       },
     });
@@ -2108,7 +2189,7 @@ describe('the chunked native recovery mirror', () => {
   it('retries a denied single-file backup after publication and caches its successful migration', async () => {
     const path = 'ReelForge/Library/ReelForge-library.rfbackup';
     const index = new TextEncoder().encode(JSON.stringify({
-      app: 'Reelly?', projects: [localProject('backup').value], folders: [], media: [], clips: [], settings: {},
+      app: 'Reelly?', format: 1, projects: [localProject('backup').value], folders: [], media: [], clips: [], settings: {},
     }));
     const magic = new TextEncoder().encode('RFBACKUP');
     const bytes = new Uint8Array(12 + index.length + 12);
