@@ -48,7 +48,10 @@ export const SETTING_KEYS = [
 ] as const;
 
 const MAGIC = new TextEncoder().encode('RFBACKUP');
+/** Format 1 is the binary container layout. Additive JSON fields keep this version. */
 const FORMAT = 1;
+/** A feature's short, lowercase backup-section name. `__proto__` is never one. */
+const EXTRA_ID = /^[a-z][a-z0-9-]{0,39}$/;
 /** magic + format */
 const HEAD = MAGIC.length + 4;
 /** index length + magic */
@@ -98,7 +101,11 @@ export interface ExtraFiles {
  * can be repeated or resumed.
  */
 export interface BackupExtra {
-  /** a short lowercase name that keys the section in a backup, such as `newsroom` */
+  /**
+   * A short lowercase name that keys the section in a backup, such as `newsroom`.
+   * Additive data belongs in the same section; an incompatible data schema needs a new ID
+   * so a reader without that schema reports the section as unsupported instead of restoring it.
+   */
   id: string;
   /** names the feature in progress text, such as `Newsroom` */
   label: string;
@@ -106,7 +113,7 @@ export interface BackupExtra {
   gather(files: boolean, check: () => void): Promise<ExtraGathered>;
   /** One of the files that `gather` listed, or undefined when it has gone. */
   file(id: string): Promise<Blob | undefined>;
-  /** Merges the section into what is on the phone. `step` reports bytes copied. It says what was added, and what it dropped. */
+  /** Merges the section into what is on the phone. The feature validates and migrates its own data schema. */
   restore(
     data: unknown,
     files: ExtraFiles,
@@ -296,6 +303,7 @@ async function gather(store: BackupStore, files: boolean, check: () => void): Pr
   const mediaIds: string[] = [];
   const clipIds: string[] = [];
   const extras: Gathered['extras'] = [];
+  const extraIds = new Set<string>();
   let missing = 0;
   let bytes = 0;
   if (files) {
@@ -320,7 +328,17 @@ async function gather(store: BackupStore, files: boolean, check: () => void): Pr
   // A feature that can't be read stops the backup, as a backup that quietly left it out would look like it had worked.
   for (const extra of store.extras ?? []) {
     check();
+    if (!EXTRA_ID.test(extra.id)) throw new TypeError(`Invalid backup extra ID "${extra.id}".`);
+    if (extraIds.has(extra.id)) throw new TypeError(`Duplicate backup extra ID "${extra.id}".`);
+    extraIds.add(extra.id);
     const got = await extra.gather(files, check);
+    if (got.data === undefined) throw new TypeError(`Backup extra "${extra.id}" has no data.`);
+    const fileIds = new Set<string>();
+    for (const file of got.files) {
+      if (typeof file.id !== 'string' || !isId(file.id)) throw new TypeError(`Backup extra "${extra.id}" has an invalid file ID.`);
+      if (fileIds.has(file.id)) throw new TypeError(`Backup extra "${extra.id}" has a duplicate file ID "${file.id}".`);
+      fileIds.add(file.id);
+    }
     bytes += got.files.reduce((n, f) => n + f.size, 0);
     extras.push({ ...got, extra });
   }
@@ -523,6 +541,18 @@ export function isClipMeta(v: unknown): v is ClipMeta {
   );
 }
 
+/**
+ * Reads clip metadata from current and legacy backups. A missing folder came from an early or
+ * partially migrated library record; it is safe to treat it as unfiled while retaining every
+ * unknown compatible field for a newer reader.
+ */
+export function normalizeClipMeta(v: unknown): ClipMeta | null {
+  if (!isObj(v)) return null;
+  if (v.folderId !== undefined) return isClipMeta(v) ? v : null;
+  const migrated = { ...v, folderId: null };
+  return isClipMeta(migrated) ? migrated : null;
+}
+
 /** Item kinds the current backup format understands. */
 const ITEM_TYPES = ['video', 'image', 'color', 'text', 'audio'];
 /** Item kinds that must carry a stable media asset reference. */
@@ -575,6 +605,7 @@ function isWatermark(v: unknown): boolean {
 /**
  * Validates the project fields needed to store, list, and render restored documents.
  * Deep visual/style fields are restored as data; only schema-critical keys and tracks are checked.
+ * Unknown optional fields stay on the object so a later compatible reader can still use them.
  */
 export function isProject(v: unknown): v is Project {
   if (!isObj(v) || !isId(v.id) || !isStr(v.name) || !isNum(v.createdAt) || !isNum(v.updatedAt) || !isNum(v.fps)) return false;
@@ -628,9 +659,6 @@ export interface OpenedBackup {
 /** Produces the shared typed error for malformed indexes and out-of-range data. */
 const damaged = () => new BackupError('damaged', 'This backup file is damaged and can’t be restored.');
 
-/** A feature's key in a backup: a short lowercase name. Anything else, `__proto__` included, is not one. */
-const EXTRA_ID = /^[a-z][a-z0-9-]{0,39}$/;
-
 /** Accepts a label and a whole, non-negative count, which is all a count is shown with. */
 const isCount = (v: unknown): v is ExtraCount =>
   isObj(v) && isStr(v.label) && v.label.length > 0 && v.label.length <= 80 && Number.isInteger(v.count) && (v.count as number) >= 0;
@@ -648,6 +676,18 @@ function readExtra(v: unknown, dataEnd: number): ExtraEntry | null {
   };
 }
 
+/** Reads one clip entry and migrates its legacy folder field without rebuilding the other metadata. */
+function readClip(
+  v: unknown,
+  dataEnd: number,
+): BackupIndex['clips'][number] | null {
+  if (!isObj(v) || !isRef(v.file, dataEnd) || (v.poster !== null && !isRef(v.poster, dataEnd))) return null;
+  const meta = normalizeClipMeta(v.meta);
+  if (!meta) return null;
+  const entry = meta === v.meta ? v : { ...v, meta };
+  return { ...entry, file: v.file, poster: v.poster, meta };
+}
+
 /**
  * Parses and validates a backup directory without loading binary payloads into memory.
  *
@@ -663,7 +703,8 @@ export async function openBackup(source: Blob): Promise<OpenedBackup> {
   const head = await bytes(0, HEAD);
   if (!hasMagic(head, 0)) throw new BackupError('not-backup', 'This isn’t a Reelly? backup file.');
   const format = new DataView(head.buffer).getUint32(MAGIC.length, true);
-  if (format > FORMAT) throw new BackupError('newer', 'This backup was made by a newer version of Reelly?. Update the app, then try again.');
+  const newer = () => new BackupError('newer', 'This backup was made by a newer version of Reelly?. Update the app, then try again.');
+  if (format > FORMAT) throw newer();
   if (format < 1) throw damaged();
 
   const tail = await bytes(source.size - TAIL, source.size);
@@ -680,7 +721,20 @@ export async function openBackup(source: Blob): Promise<OpenedBackup> {
   } catch {
     throw damaged();
   }
-  if (!isObj(raw) || !isStr(raw.app) || !['reelforge', 'reelly', 'reelly?'].includes(raw.app.toLowerCase()) || !isNum(raw.createdAt) || !isBool(raw.files)) throw damaged();
+  if (!isObj(raw) || !isStr(raw.app) || !['reelforge', 'reelly', 'reelly?'].includes(raw.app.toLowerCase())) throw damaged();
+  const indexFormat = raw.format;
+  if (!isNum(indexFormat) || !Number.isInteger(indexFormat)) throw damaged();
+  if (indexFormat > FORMAT) throw newer();
+  if (indexFormat !== format) throw damaged();
+  if (
+    !isNum(raw.createdAt) ||
+    !isBool(raw.files) ||
+    !isObj(raw.settings) ||
+    !Array.isArray(raw.folders) ||
+    !Array.isArray(raw.projects) ||
+    !Array.isArray(raw.media) ||
+    !Array.isArray(raw.clips)
+  ) throw damaged();
 
   let dropped = 0;
   const keep = <T>(list: unknown, ok: (v: unknown) => v is T): T[] => {
@@ -689,11 +743,26 @@ export async function openBackup(source: Blob): Promise<OpenedBackup> {
     dropped += list.length - good.length;
     return good;
   };
+  const keepMapped = <T>(list: unknown, read: (v: unknown) => T | null): T[] => {
+    if (!Array.isArray(list)) return [];
+    const good: T[] = [];
+    for (const value of list) {
+      const item = read(value);
+      if (item === null) dropped++;
+      else good.push(item);
+    }
+    return good;
+  };
   const settings: Record<string, string> = {};
   if (isObj(raw.settings)) for (const k of SETTING_KEYS) {
-    if (!isStr(raw.settings[k])) continue;
+    if (!Object.hasOwn(raw.settings, k)) continue;
+    if (!isStr(raw.settings[k])) {
+      dropped++;
+      continue;
+    }
     const value = portableSetting(k, raw.settings[k]);
-    if (value !== null) settings[k] = value;
+    if (value === null) dropped++;
+    else settings[k] = value;
   }
   const sas = legacySas(raw.legacySas);
   const extras: Record<string, ExtraEntry> = {};
@@ -715,10 +784,7 @@ export async function openBackup(source: Blob): Promise<OpenedBackup> {
     folders: keep(raw.folders, isFolder),
     projects: keep(raw.projects, isProject),
     media: keep(raw.media, (v): v is BackupIndex['media'][number] => isObj(v) && isAsset(v.asset) && isRef(v.file, dataEnd)),
-    clips: keep(
-      raw.clips,
-      (v): v is BackupIndex['clips'][number] => isObj(v) && isClipMeta(v.meta) && isRef(v.file, dataEnd) && (v.poster === null || isRef(v.poster, dataEnd)),
-    ),
+    clips: keepMapped(raw.clips, (v) => readClip(v, dataEnd)),
     ...(Object.keys(extras).length ? { extras } : {}),
   };
   return { index, source, dropped, ...(sas ? { legacySas: sas } : {}) };

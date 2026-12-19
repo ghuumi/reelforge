@@ -460,15 +460,26 @@ keeps its own data (see below). Blob descriptors carry offsets, lengths and MIME
 hints. The terminal marker allows a stopped/native write or truncated copy to be
 identified as `incomplete`.
 
+Format 1 describes the physical envelope, and the header and JSON index must
+both say 1. Additive JSON fields, new portable settings, and new feature sections
+do not change the envelope version. A future envelope that changes the header,
+payload framing, directory location or blob-reference interpretation must use a
+new format and is rejected as `newer` by this reader before any restore writes.
+The required format-1 index collections must still be present with their existing
+shapes; omitting or changing one is `damaged`, not an empty collection.
+
 Important write behavior:
 
 - `estimateBackup` and `writeBackup` first settle the same data snapshot.
 - A full backup copies only source media referenced by saved projects, but
-  copies the complete clip library. A projects-only backup copies no binary
-  data.
+  copies the complete saved clip library, including current names, folders and
+  other clip edits, whether or not a project references a clip. Scheduled
+  backups are full backups. A projects-only backup copies no binary data.
 - Allow-listed settings are `rf-theme`, `rf-look`, `rf-text-style`,
-  `rf-studio`, `rf-export`, `rf-captions` and the MagicMirror makeup presets
-  (`MAKEUP_PRESETS_KEY`); unrelated localStorage is not copied.
+  `rf-studio`, `rf-export`, `rf-captions`, `rf-camera`, the cloud browsing
+  choice, MagicMirror makeup presets, and sanitized Microsoft/shared-library
+  public setup. Credentials, server trust, unrelated localStorage and the
+  automatic-backup schedule are not copied.
 - A feature that keeps its own data adds a section through a `BackupExtra` (`id`,
   `label`, `gather`, `file`, `restore`), so `backup/backup.ts` never learns what the data
   is. `store.extras` lists them, and the Newsroom is the only one so far. After the
@@ -488,12 +499,22 @@ Important write behavior:
   file slice.
 
 `openBackup` classifies errors as `not-backup`, `incomplete`, `newer` or
-`damaged`. Invalid optional entries may be dropped and counted rather than
-preventing valid projects/files from being restored. Schema-critical index
-data and blob ranges must pass validation. A section of `extras` is read the same
-way: one under a key that isn't a short lowercase name (`__proto__` included), or
-without `data`, is dropped and counted, and malformed counts and file refs inside
-it are left out. The feature checks its own `data`.
+`damaged`. Unknown format-1 top-level fields and unknown optional fields on valid
+records are tolerated. Validation retains the original core record, and
+migrations/repairs preserve its unknown fields by spreading the existing object.
+Known settings still use the explicit portable allow-list, while unrelated,
+credential, and device-local schedule settings are ignored without replacing a
+local value. Invalid optional entries may be dropped and counted rather than
+preventing valid siblings from being restored, but an
+incompatible project schema version, item kind, media kind, clip kind or
+unreadable blob range drops that whole entry instead of partially interpreting
+or rewriting it. Schema-critical index data and required root collections must
+pass validation. A section of `extras` is read the same way: one under a key that
+isn't a short lowercase name (`__proto__` included), or without `data`, is
+dropped and counted, and malformed counts and file refs inside it are left out.
+The feature validates and version-migrates its own `data`; an incompatible
+replacement of a feature's data must use a different section ID so older readers
+do not interpret it.
 
 Restore is a safe merge:
 
@@ -514,7 +535,11 @@ check everything it reads, since a backup can be damaged or from another
 version. Its files count toward the restore's progress, the counts it returns
 become `RestoreSummary.extras`, and what it dropped is added to `dropped`.
 A projects-only backup may add a project that references unavailable bytes;
-the summary records it as `incomplete`. Backup files are not encrypted and
+the summary records it as `incomplete`. Old `ReelForge` and `Reelly?` backups
+use the same accepted clip envelope; a legacy clip with no folder field is
+migrated to the unfiled library rather than discarded. Existing same-ID clip
+metadata and bytes are never replaced by restore, so a newer local edit wins.
+Backup files are not encrypted and
 contain the selected source/project data, so their filesystem/share destination
 should be treated as sensitive.
 

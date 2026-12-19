@@ -3,9 +3,9 @@ import { BUILD_ID } from '../build';
 import { appStore } from '../backup/backupStore';
 import {
   isAsset,
-  isClipMeta,
   isFolder,
   isProject,
+  normalizeClipMeta,
   normalizeProjectMakeup,
   SETTING_KEYS,
   type BlobRef,
@@ -894,14 +894,17 @@ async function migrateLegacyRecovery(options: LibrarySyncOptions, represented: R
   }
   if (Array.isArray(raw.clips)) {
     for (const entry of raw.clips) {
+      const meta = typeof entry === 'object' && entry !== null
+        ? normalizeClipMeta((entry as { meta?: unknown }).meta)
+        : null;
       if (
         typeof entry === 'object' &&
         entry !== null &&
-        isClipMeta((entry as { meta?: unknown }).meta) &&
+        meta &&
         legacyRef((entry as { file?: unknown }).file, dataEnd) &&
         ((entry as { poster?: unknown }).poster === null || legacyRef((entry as { poster?: unknown }).poster, dataEnd))
       ) {
-        const { meta, file, poster } = entry as { meta: NonNullable<typeof entry.meta>; file: BlobRef; poster: BlobRef | null };
+        const { file, poster } = entry as { file: BlobRef; poster: BlobRef | null };
         if (represented.has(libraryRecordKey('clip', meta.id))) continue;
         records.push({
           kind: 'clip',

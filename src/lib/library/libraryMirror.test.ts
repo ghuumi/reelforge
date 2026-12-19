@@ -1664,6 +1664,41 @@ describe('the chunked native recovery mirror', () => {
     expect(fake.texts.get(NATIVE_LIBRARY_MANIFEST)).toContain('"app":"reelforge-library"');
   });
 
+  it('migrates an edited legacy library clip that has no folder field', async () => {
+    fake.binary.set(LEGACY_FILE, legacyBackup({
+      app: 'Reelly?',
+      clips: [{
+        meta: {
+          id: 'legacy-clip',
+          name: 'My edited clip',
+          kind: 'video',
+          mime: 'video/mp4',
+          fileName: 'edited.mp4',
+          size: 4,
+          duration: 1,
+          width: 720,
+          height: 1280,
+          start: 0,
+          end: 1,
+          createdAt: 3,
+        },
+        file: { offset: 12, size: 4, type: 'video/mp4' },
+        poster: null,
+      }],
+    }, new TextEncoder().encode('clip')));
+
+    await expect(syncNativeLibrary()).resolves.toMatchObject({ restored: 1, mirrored: true, records: 1 });
+    const restored = fake.local[0];
+    expect(restored).toMatchObject({
+      kind: 'clip',
+      id: 'legacy-clip',
+      deleted: false,
+      value: { name: 'My edited clip', folderId: null },
+    });
+    if (restored?.kind !== 'clip' || restored.deleted) throw new Error('Expected restored clip');
+    expect(await restored.blob.text()).toBe('clip');
+  });
+
   it('debounces durable changes and requeues a change that arrives during a mirror write', async () => {
     vi.useFakeTimers();
     class TestCustomEvent<T> extends Event {

@@ -22,6 +22,7 @@ import {
 } from './backup';
 import { CLOUD_STORAGE_KEY } from '../cloud/storage/cloudStorage';
 import { LIBRARY_SETTINGS_KEY, MICROSOFT_SETTINGS_KEY } from '../cloud/authentication/connectionSettings';
+import { AUTO_BACKUP_SETTINGS_KEY } from './autoBackupSettings';
 import type { ClipRecord } from '../db';
 import { audioItem, imageItem, newProject, textItem, videoItem } from '../editor/defaults';
 
@@ -195,6 +196,23 @@ describe('writing a backup', () => {
     expect(summary).toMatchObject({ projects: 2, folders: 1, media: 3, clips: 2, missing: 0, files: true });
   });
 
+  it('keeps every current saved clip and its latest edits in a full backup', async () => {
+    const s = seeded();
+    s.clips.get('c1')!.meta.name = 'My current edited clip';
+    s.clips.get('c1')!.meta.folderId = 'f1';
+
+    const opened = await openBackup((await backUp(s)).blob);
+
+    expect(opened.index.clips.map(({ meta }) => [meta.id, meta.name, meta.folderId])).toEqual([
+      ['c1', 'My current edited clip', 'f1'],
+      ['c2', 'Clip c2', null],
+    ]);
+    const dst = new FakeStore();
+    await restoreBackup(opened, dst);
+    expect(dst.clips.get('c1')!.meta.name).toBe('My current edited clip');
+    expect(await bytesOf(dst.clips.get('c1')!.blob)).toEqual(await bytesOf(s.clips.get('c1')!.blob));
+  });
+
   it('can leave the videos and photos out', async () => {
     const full = await backUp(seeded());
     const slim = await backUp(seeded(), false);
@@ -227,6 +245,7 @@ describe('writing a backup', () => {
     const s = seeded();
     s.settings.set('rf-install-hint', '1');
     s.settings.set('something-else', 'x');
+    s.settings.set(AUTO_BACKUP_SETTINGS_KEY, '{"version":1,"enabled":true,"intervalDays":7,"destination":"cloud"}');
     s.settings.set(CLOUD_STORAGE_KEY, 'sensitive-sas-url');
     s.settings.set('rf-microsoft-storage-settings', '{"tenantId":"tenant","clientId":"client","containerUrl":"https://example.com/container"}');
     const opened = await openBackup((await backUp(s)).blob);
@@ -368,15 +387,19 @@ describe('restoring a backup', () => {
       blush: { color: '#ee7788', amount: 0.4 },
       eyeshadow: { color: '#7755aa', amount: 0.3 },
     };
-    const image = imageItem(asset('photo', 'image'));
+    const image = Object.assign(imageItem(asset('photo', 'image')), { futureTracking: { enabled: true } });
     image.makeup = legacy as NonNullable<typeof image.makeup>;
-    const restored = project('legacy', 'Legacy makeup', 1, (p) => p.main.push(image));
+    const restored = Object.assign(project('legacy', 'Legacy makeup', 1, (p) => p.main.push(image)), {
+      futureCanvas: { depth: 32 },
+    });
 
     expect(isProject(restored)).toBe(true);
     expect(image.makeup).toMatchObject(legacy);
     expect(image.makeup).not.toHaveProperty('foundation');
     const migrated = normalizeProjectMakeup(restored);
     expect(migrated.main[0]).toHaveProperty('makeup.foundation.amount', 0);
+    expect(migrated.main[0]).toMatchObject({ futureTracking: { enabled: true } });
+    expect(migrated).toMatchObject({ futureCanvas: { depth: 32 } });
     expect(image.makeup).not.toHaveProperty('foundation');
   });
 
@@ -599,6 +622,50 @@ describe('restoring a backup', () => {
     await restoreBackup(opened, new FakeStore());
   });
 
+  it.each(['reelforge', 'Reelly?'])('recovers edited library clips from the old %s app', async (app) => {
+    const legacy = structuredClone(clipMeta('old-clip', 'folder')) as Omit<ClipMeta, 'folderId'> & { folderId?: string | null };
+    delete legacy.folderId;
+    legacy.name = 'My edited clip';
+    const index = {
+      ...baseIndex,
+      app,
+      clips: [{ meta: legacy, file: { offset: 12, size: 4, type: 'video/mp4' }, poster: null }],
+    };
+    const opened = await openBackup(craft(index, [new Blob(['clip'], { type: 'video/mp4' })]));
+    expect(opened.index.clips[0]!.meta).toMatchObject({
+      id: 'old-clip',
+      name: 'My edited clip',
+      folderId: null,
+    });
+
+    const dst = new FakeStore();
+    const summary = await restoreBackup(opened, dst);
+    expect(summary.clips).toEqual({ added: 1, kept: 0 });
+    expect(dst.clips.get('old-clip')!.meta).toMatchObject({
+      name: 'My edited clip',
+      folderId: null,
+    });
+    expect(await textOf(dst.clips.get('old-clip')!.blob)).toBe('clip');
+  });
+
+  it('restores known clips from a backup that also contains a future clip kind', async () => {
+    const known = clipMeta('known', null);
+    const future = { ...clipMeta('future', null), kind: 'hologram' };
+    const opened = await openBackup(craft({
+      ...baseIndex,
+      clips: [
+        { meta: known, file: { offset: 12, size: 5, type: 'video/mp4' }, poster: null },
+        { meta: future, file: { offset: 17, size: 4, type: 'video/hologram' }, poster: null },
+      ],
+    }, [new Blob(['known']), new Blob(['next'])]));
+
+    expect(opened.index.clips.map(({ meta }) => meta.id)).toEqual(['known']);
+    expect(opened.dropped).toBe(1);
+    const dst = new FakeStore();
+    await restoreBackup(opened, dst);
+    expect(await textOf(dst.clips.get('known')!.blob)).toBe('known');
+  });
+
   it('reports progress that never goes backwards and ends at 1', async () => {
     const opened = await openBackup((await backUp(seeded())).blob);
     const seen: number[] = [];
@@ -647,6 +714,7 @@ describe('opening a file that is not a usable backup', () => {
     const { blob } = await backUp(seeded());
     const newer = new Blob([blob.slice(0, 8), le32(2), blob.slice(12)]);
     expect(await problemOf(newer)).toBe('newer');
+    expect(await problemOf(craft({ ...baseIndex, format: 2 }))).toBe('newer');
   });
 
   it('rejects an index that cannot be right', async () => {
@@ -664,6 +732,71 @@ describe('opening a file that is not a usable backup', () => {
     const opened = await openBackup(craft(baseIndex));
     expect(opened.dropped).toBe(0);
     expect(opened.index.projects).toEqual([]);
+  });
+
+  it('accepts additive fields in a format-1 backup and preserves them on known records', async () => {
+    const futureAsset = { ...asset('future-media'), futureCodec: 'video/example' };
+    const futureItem = { ...videoItem(futureAsset), futureEffect: { strength: 0.5 } };
+    const futureProject = Object.assign(project('future-project', 'Future', 9, (p) => p.main.push(futureItem)), {
+      futureCanvas: { depth: 32 },
+    });
+    const futureFolder = { id: 'future-folder', name: 'Future folder', createdAt: 4, futureSort: 'custom' };
+    const futureClip = {
+      ...clipMeta('future-clip', 'future-folder'),
+      futureLabel: 'camera-original',
+    };
+    const index = {
+      ...baseIndex,
+      futureAppHint: { catalog: 2 },
+      settings: {
+        'rf-theme': 'light',
+        [AUTO_BACKUP_SETTINGS_KEY]: '{"version":2,"enabled":true}',
+        'rf-future-setting': 'leave-local',
+      },
+      folders: [futureFolder],
+      projects: [futureProject],
+      media: [{ asset: futureAsset, file: { offset: 12, size: 5, type: 'video/mp4' }, futureChecksum: 'ignored' }],
+      clips: [{ meta: futureClip, file: { offset: 17, size: 4, type: 'video/mp4' }, poster: null, futureTrim: true }],
+      extras: { future: { data: { value: 1 }, counts: [{ label: 'Future things', count: 1 }], files: {}, futureVersion: 2 } },
+    };
+
+    const opened = await openBackup(craft(index, [new Blob(['video']), new Blob(['clip'])]));
+
+    expect(opened.dropped).toBe(0);
+    expect(opened.index.projects[0]).toEqual(futureProject);
+    expect(opened.index.media[0].asset).toEqual(futureAsset);
+    expect(opened.index.clips[0].meta).toEqual(futureClip);
+    expect(opened.index.folders[0]).toEqual(futureFolder);
+    expect(opened.index.extras?.future?.data).toEqual({ value: 1 });
+    expect(opened.index.settings).toEqual({ 'rf-theme': 'light' });
+
+    const dst = new FakeStore();
+    dst.settings.set('rf-theme', 'dark');
+    const summary = await restoreBackup(opened, dst);
+
+    expect(dst.projects.get('future-project')).toEqual(futureProject);
+    expect(dst.media.get('future-media')?.asset).toEqual(futureAsset);
+    expect(dst.clips.get('future-clip')?.meta).toEqual(futureClip);
+    expect(dst.folders.get('future-folder')).toEqual(futureFolder);
+    expect(dst.settings.get('rf-theme')).toBe('dark');
+    expect(dst.settings.has(AUTO_BACKUP_SETTINGS_KEY)).toBe(false);
+    expect(dst.settings.has('rf-future-setting')).toBe(false);
+    expect(summary).toMatchObject({ unsupported: 1, dropped: 0, settings: 0 });
+  });
+
+  it('rejects indexes that do not agree with the binary format or omit required format-1 collections', async () => {
+    const damagedIndexes = [
+      { ...baseIndex, format: undefined },
+      { ...baseIndex, format: '1' },
+      { ...baseIndex, format: 0 },
+      { ...baseIndex, settings: null },
+      { ...baseIndex, folders: null },
+      { ...baseIndex, projects: {} },
+      { ...baseIndex, media: 'none' },
+      { ...baseIndex, clips: false },
+    ];
+
+    for (const index of damagedIndexes) expect(await problemOf(craft(index))).toBe('damaged');
   });
 
   it('skips entries that are damaged and counts them', async () => {
@@ -709,9 +842,10 @@ describe('opening a file that is not a usable backup', () => {
 
   it('only accepts known settings with text values', async () => {
     const settings = { 'rf-theme': 'light', 'rf-export': 42, 'rf-install-hint': '1', evil: 'x', __proto__: 'y' };
-    const opened = await openBackup(craft(`{"app":"reelforge","format":1,"createdAt":5,"files":true,"settings":${JSON.stringify(settings)}}`));
+    const opened = await openBackup(craft({ ...baseIndex, settings }));
     expect(opened.index.settings).toEqual({ 'rf-theme': 'light' });
     expect(opened.index.projects).toEqual([]);
+    expect(opened.dropped).toBe(1);
   });
 
   it('drops a look that is not text', async () => {
@@ -719,6 +853,7 @@ describe('opening a file that is not a usable backup', () => {
     for (const look of looks) {
       const opened = await openBackup(craft({ ...baseIndex, settings: { 'rf-theme': 'light', [LOOK_KEY]: look } }));
       expect(opened.index.settings).toEqual({ 'rf-theme': 'light' });
+      expect(opened.dropped).toBe(1);
     }
   });
 });
@@ -835,6 +970,24 @@ describe('a feature that keeps its own data', () => {
     await expect(estimateBackup(withNotes(feature), true)).rejects.toThrow('the notes are locked');
   });
 
+  it('rejects feature sections and file IDs that the reader could not safely address', async () => {
+    const invalid = two();
+    invalid.id = '__proto__';
+    await expect(estimateBackup(withNotes(invalid), true)).rejects.toThrow('Invalid backup extra ID');
+
+    const duplicateFiles = two();
+    duplicateFiles.gather = async () => ({
+      data: {},
+      counts: [],
+      files: [{ id: 'same', size: 1 }, { id: 'same', size: 1 }],
+    });
+    await expect(estimateBackup(withNotes(duplicateFiles), true)).rejects.toThrow('duplicate file ID');
+
+    const s = seeded();
+    s.extras = [two(), new NotesFeature({ n3: 'third' })];
+    await expect(estimateBackup(s, true)).rejects.toThrow('Duplicate backup extra ID');
+  });
+
   it('skips a file that has gone since it was counted', async () => {
     const feature = two();
     feature.file = async () => undefined;
@@ -913,7 +1066,8 @@ describe('a feature that keeps its own data', () => {
 
 describe('opening the sections of features in a backup', () => {
   const file = new Blob(['0123456789']);
-  const raw = (extras: string) => craft(`{"app":"reelforge","format":1,"createdAt":5,"files":true,${extras}}`, [file]);
+  const raw = (extras: string) =>
+    craft(`{"app":"reelforge","format":1,"createdAt":5,"files":true,"settings":{},"folders":[],"projects":[],"media":[],"clips":[],${extras}}`, [file]);
 
   it('keeps only sections with a plain name and data, and counts the ones it drops', async () => {
     const section = '{"data":{},"counts":[],"files":{}}';
