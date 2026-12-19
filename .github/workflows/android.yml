@@ -80,26 +80,33 @@ jobs:
           done
           cp android/app/build/outputs/apk/experimental/app-experimental.apk "$RUNNER_TEMP/ReelForge-legacy.apk"
 
-      - name: Build the candidate Experimental APK
+      - name: Build the candidate Experimental and Stable test APKs
         run: |
           set -euo pipefail
           npm ci --no-audit --no-fund
-          CAPACITOR_WEBVIEW_DEBUG=1 npm run build:android:experimental
+          export CAPACITOR_WEBVIEW_DEBUG=1
           log="$(mktemp "$RUNNER_TEMP/gradle-candidate.XXXXXX")"
           trap 'rm -f "$log"' EXIT
-          for attempt in 1 2 3; do
-            if VERSION_CODE=100002 VERSION_NAME=1.100002-e2e ./android/gradlew -p android assembleExperimental --no-daemon 2>&1 | tee "$log"; then
-              break
-            else
-              status=$?
-            fi
-            if [ "$attempt" -eq 3 ] || ! grep -q 'Received status code 429' "$log"; then
-              exit "$status"
-            fi
-            echo "Maven rate limit reached; retrying Gradle in $((attempt * 30)) seconds."
-            sleep "$((attempt * 30))"
-          done
+          assemble() {
+            for attempt in 1 2 3; do
+              if VERSION_CODE=100002 VERSION_NAME=1.100002-e2e ./android/gradlew -p android "$1" --no-daemon 2>&1 | tee "$log"; then
+                return
+              else
+                status=$?
+              fi
+              if [ "$attempt" -eq 3 ] || ! grep -q 'Received status code 429' "$log"; then
+                exit "$status"
+              fi
+              echo "Maven rate limit reached; retrying Gradle in $((attempt * 30)) seconds."
+              sleep "$((attempt * 30))"
+            done
+          }
+          npm run build:android:experimental
+          assemble assembleExperimental
           cp android/app/build/outputs/apk/experimental/app-experimental.apk "$RUNNER_TEMP/ReelForge-candidate.apk"
+          npm run build:android
+          assemble assembleRelease
+          cp android/app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/ReelForge-stable.apk"
 
       - name: Check both APK upgrade identities
         run: |
@@ -126,7 +133,7 @@ jobs:
           emulator-boot-timeout: 600
           ram-size: 4096
           sdcard-path-or-size: 512M
-          script: npm run test:android-upgrade -- --baseline "$RUNNER_TEMP/ReelForge-legacy.apk" --candidate "$RUNNER_TEMP/ReelForge-candidate.apk" --package "$EXPECTED_PACKAGE" --candidate-version-code 100002
+          script: npm run test:android-upgrade -- --baseline "$RUNNER_TEMP/ReelForge-legacy.apk" --candidate "$RUNNER_TEMP/ReelForge-candidate.apk" --stable "$RUNNER_TEMP/ReelForge-stable.apk" --package "$EXPECTED_PACKAGE" --candidate-version-code 100002
 
   apk:
     runs-on: ubuntu-latest

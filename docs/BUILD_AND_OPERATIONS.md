@@ -253,14 +253,20 @@ update an installed Reelly? copy.
 Every Android workflow run also runs `upgrade-e2e` on a real emulator. It builds
 the current candidate and the legacy commit
 `b91cbc4827c4312674438d2bc19157e4de6a3867` with one temporary test key, installs
-the legacy Experimental APK, seeds IndexedDB with a project and source asset,
+the legacy Experimental APK, seeds IndexedDB with a trimmed video project and saved clip,
 installs the candidate with `adb install -r`, and verifies the retained records.
 It then clears only the WebView origin storage and verifies that the chunked
-recovery directory restores the same project and asset. Every DevTools wait in
+recovery directory restores the same project and files. Finally a fresh Stable
+install uses Android's folder picker to grant access to `Documents/ReelForge`
+and recover Experimental's copy. The test checks Stable's new recovery copy,
+restarts Stable, compares both files byte for byte, finds the clip in the library,
+opens the project from Home and checks that the preview shows the green frame
+after the trim, not the red lead-in of `scripts/upgrade.webm`. Use a disposable
+emulator only: this test uninstalls its baseline package. Every DevTools wait in
 `scripts/android-upgrade-e2e.mjs` has a time limit, and the socket is reopened
 if the WebView drops it, so a lost connection is retried instead of ending the
 run (a wait that never settled made Node exit with code 13). Like the `apk`
-job, both Gradle builds retry up to three times when Maven Central answers
+job, the Gradle builds retry up to three times when Maven Central answers
 `429 Too Many Requests`.
 
 When `android-latest` is replaced, the workflow carries its previous counted
