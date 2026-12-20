@@ -36,8 +36,15 @@ describe('Android update identity', () => {
   it('numbers each build above the last so it installs as an update', () => {
     const gradle = read('android/app/build.gradle');
     expect(gradle).toMatch(/versionCode\(\(System\.getenv\("VERSION_CODE"\)/);
-    expect(read('.github/workflows/android.yml')).toContain('VERSION_CODE: ${{ github.run_number }}');
-    expect(read('.github/workflows/experimental.yml')).toContain('VERSION_CODE: ${{ github.run_number }}');
+    const android = read('.github/workflows/android.yml');
+    const experimental = read('.github/workflows/experimental.yml');
+    for (const workflow of [android, experimental]) {
+      expect(workflow).toContain('code=$((GITHUB_RUN_NUMBER + VERSION_CODE_OFFSET))');
+      expect(workflow).toContain('echo "APP_VERSION_CODE=$code" >> "$GITHUB_ENV"');
+    }
+    expect(android).toContain('VERSION_CODE: ${{ env.APP_VERSION_CODE }}');
+    expect(android).toContain('VERSION_NAME: 1.${{ env.APP_VERSION_CODE }}');
+    expect(experimental).toContain('VERSION_CODE="$code" VERSION_NAME="1.$code" ./gradlew assembleExperimental');
   });
 });
 

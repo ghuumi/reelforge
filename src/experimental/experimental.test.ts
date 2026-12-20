@@ -139,7 +139,7 @@ describe('the Experimental release', () => {
 
   it('retains each private upload under its app version', () => {
     const workflow = read('.github/workflows/experimental.yml');
-    expect(workflow).toContain('version_name="1.$BUILD_NUMBER-experimental"');
+    expect(workflow).toContain('version_name="1.$APP_VERSION_CODE-experimental"');
     expect(workflow).toContain('versioned_apk="ReelForge-Experimental-$version_name.apk"');
     expect(workflow).toContain('versioned_details="ReelForge-Experimental-$version_name.json"');
     expect(workflow).toContain('--arg fileName "$versioned_apk"');
