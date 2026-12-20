@@ -2,13 +2,18 @@ import { CloudUpload } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { isAbortError } from '../../../lib/shared/abort';
 import { readLibraryConnection, uploadLibraryReel } from '../../../lib/cloud/storage/cloudLibrary';
+import { listFolders } from '../../../lib/db';
 import { holdWakeLock } from '../../../lib/platform/device';
 import { errorMessage } from '../../../lib/shared/errors';
 import { toast } from '../../../state/editor/store';
 import { Progress } from '../../shared/common';
 
 /** Export handoff is opt-in; rendering and saving a video never trigger an upload. */
-export function ReelUploadButton({ file, onBusy }: { file: File; onBusy: (busy: boolean) => void }) {
+export function ReelUploadButton({ file, projectFolderId, onBusy }: {
+  file: File;
+  projectFolderId?: string | null;
+  onBusy: (busy: boolean) => void;
+}) {
   const [connection] = useState(readLibraryConnection);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<number | null>(null);
@@ -31,8 +36,12 @@ export function ReelUploadButton({ file, onBusy }: { file: File; onBusy: (busy: 
     onBusy(true);
     setError(null);
     try {
+      const folderPath = projectFolderId
+        ? (await listFolders('project')).find((folder) => folder.id === projectFolderId)?.name
+        : undefined;
       await uploadLibraryReel(connection, file, file.name, {
         signal: abort.signal,
+        ...(folderPath ? { folderPath } : {}),
         onProgress: ({ uploaded, total }) => { if (alive.current) setProgress(total ? uploaded / total : null); },
       });
       if (alive.current) { setSaved(true); toast('Video uploaded to Reels', 'success'); }

@@ -654,7 +654,7 @@ describe('Azure requests', () => {
 
   it('creates safe, readable object names', () => {
     const name = cloudBlobName('clip/with?#chars.mp4', new Date('2026-08-03T14:09:08Z'), 'my/uploads');
-    expect(name).toMatch(/^reelforge\/my_uploads\/2026-08-03\/20260803/);
+    expect(name).toMatch(/^reelforge\/my\/uploads\/2026-08-03\/20260803/);
     expect(name).toContain('clip_with__chars.mp4');
   });
 });

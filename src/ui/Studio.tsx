@@ -88,7 +88,16 @@ const recordingOnly = import.meta.env.MODE !== 'experimental';
 
 interface Prefs {
   quality: number;
-  folderId: string | null;
+  folderIds: Partial<Record<LibraryAssetKind, string | null>>;
+  /** Preference field written by versions that shared one folder across every asset type. */
+  folderId?: string | null;
+}
+
+function studioPrefs(): Prefs {
+  const saved = loadPrefs<Prefs>(PREFS_KEY, { quality: hasHostNetwork() ? 1080 : 720, folderIds: {} });
+  const folderIds = saved.folderIds && typeof saved.folderIds === 'object' ? { ...saved.folderIds } : {};
+  if (saved.folderId && folderIds.video == null) folderIds.video = saved.folderId;
+  return { quality: saved.quality, folderIds };
 }
 
 /** What's loaded in the player. */
@@ -145,7 +154,7 @@ export function Studio() {
   const [name, setName] = useState('');
   const [folders, setFolders] = useState<ClipFolder[]>([]);
   // A computer has room for the best the downloader can get; a phone starts lower to spare its memory.
-  const [prefs, setPrefs] = useState<Prefs>(() => loadPrefs<Prefs>(PREFS_KEY, { quality: hasHostNetwork() ? 1080 : 720, folderId: null }));
+  const [prefs, setPrefs] = useState<Prefs>(studioPrefs);
   const [busy, setBusy] = useState<Busy | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState<{ name: string; size: number; kind: LibraryAssetKind } | null>(null);
@@ -174,10 +183,6 @@ export function Studio() {
     !source &&
     warningPreference !== 'hide' &&
     !!(experimental.YouTubeDownload || experimental.SocialDownload);
-
-  useEffect(() => {
-    void listFolders().then(setFolders);
-  }, []);
 
   useEffect(() => savePrefs(PREFS_KEY, prefs), [prefs]);
 
@@ -222,6 +227,22 @@ export function Studio() {
             : kind
       : kind;
   const fixed = aspectRatio(aspect);
+  const selectedFolderId = prefs.folderIds[effectiveKind] ?? null;
+
+  useEffect(() => {
+    let live = true;
+    setFolders([]);
+    void listFolders(effectiveKind).then(
+      (next) => live && setFolders(next),
+      (error) => {
+        console.error(error);
+        if (live) toast('Could not read folders for this asset type', 'error');
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [effectiveKind]);
 
   /** Resets crop, removal, name, feedback, and the time fields (empty means the whole video) for a source. */
   const resetFor = (dur: number, start = 0) => {
@@ -809,13 +830,13 @@ export function Studio() {
   /** Updates the saved folder preference, prompting to create a folder when selected. */
   const chooseFolder = async (value: string) => {
     if (value !== '__new') {
-      setPrefs((p) => ({ ...p, folderId: value || null }));
+      setPrefs((p) => ({ ...p, folderIds: { ...p.folderIds, [effectiveKind]: value || null } }));
       return;
     }
-    const created = await createLibraryFolder(folders);
+    const created = await createLibraryFolder(effectiveKind, folders);
     if (!created) return;
     setFolders((current) => [...current.filter((folder) => folder.id !== created.id), created].sort((a, b) => a.name.localeCompare(b.name)));
-    setPrefs((p) => ({ ...p, folderId: created.id }));
+    setPrefs((p) => ({ ...p, folderIds: { ...p.folderIds, [effectiveKind]: created.id } }));
   };
 
   /** Builds the source/time-stamped filename suggested for a valid save range. */
@@ -893,7 +914,7 @@ export function Studio() {
           duration: res.duration,
           width: res.width,
           height: res.height,
-          folderId: folders.some((f) => f.id === prefs.folderId) ? prefs.folderId : null,
+          folderId: folders.some((folder) => folder.id === selectedFolderId) ? selectedFolderId : null,
           source: source.title,
           youtubeId: source.youtubeId,
           sourceUrl: source.sourceUrl,
@@ -1222,7 +1243,7 @@ export function Studio() {
                 <span className="field-label">Folder</span>
                 <select
                   className="input"
-                  value={folders.some((f) => f.id === prefs.folderId) ? (prefs.folderId ?? '') : ''}
+                  value={folders.some((folder) => folder.id === selectedFolderId) ? (selectedFolderId ?? '') : ''}
                   disabled={!!busy}
                   onChange={(e) => void chooseFolder(e.target.value)}
                 >

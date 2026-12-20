@@ -4,10 +4,11 @@
  *
  * Records stay local to the browser/app origin. Public helpers serialize complete projects and
  * blobs without sharing database connections outside this module, and the schema upgrade keeps
- * version 1 data readable as version 2 clip stores and version 3 conflict metadata are introduced.
+ * version 1 data readable as version 2 clip stores, version 3 conflict metadata and version 4
+ * asset-scoped folders are introduced.
  */
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
-import type { ClipFolder, ClipMeta, MediaAsset, Project } from '../types';
+import type { ClipFolder, ClipMeta, FolderScope, MediaAsset, Project } from '../types';
 import { allItems } from './editor/layout';
 import {
   LIBRARY_CHANGED_EVENT,
@@ -21,6 +22,7 @@ import {
 } from './library/librarySnapshot';
 import { isNativeApp } from './shared/util';
 import { bytesToHex } from './shared/bytes';
+import { isFolderScope, normalizeFolderScopes } from './library/folderScopes';
 
 /** Cached timeline thumbnail strip, keyed by the source media ID. */
 export interface ThumbRecord {
@@ -178,11 +180,12 @@ export function libraryRevision(): string | null {
  * Opens the local `reelforge` database once and applies in-order schema upgrades.
  *
  * Version 1 establishes projects, media, thumbnails, and waveforms; version 2 adds clip and folder
- * stores; version 3 adds per-record recovery versions/tombstones. Callers receive the same promise
+ * stores; version 3 adds per-record recovery versions/tombstones; version 4 scopes existing folder
+ * records to the asset types that reference them. Callers receive the same promise
  * connection. IndexedDB/open errors reject and are left for the caller or backup UI to present.
  */
 export function db(): Promise<IDBPDatabase<RFSchema>> {
-  dbp ??= openDB<RFSchema>('reelforge', 3, {
+  dbp ??= openDB<RFSchema>('reelforge', 4, {
     upgrade(d, oldVersion) {
       if (oldVersion < 1) {
         d.createObjectStore('projects', { keyPath: 'id' });
@@ -196,8 +199,70 @@ export function db(): Promise<IDBPDatabase<RFSchema>> {
       }
       if (oldVersion < 3) d.createObjectStore('libraryChanges', { keyPath: 'key' });
     },
+  }).then(async (database) => {
+    await migrateFolderScopes(database);
+    return database;
   });
   return dbp;
+}
+
+/** Adds independent folder scopes while preserving every currently used legacy reference. */
+async function migrateFolderScopes(d: IDBPDatabase<RFSchema>): Promise<void> {
+  const tx = d.transaction(['projects', 'clips', 'folders', 'libraryChanges'], 'readwrite');
+  const projectsStore = tx.objectStore('projects');
+  const clipsStore = tx.objectStore('clips');
+  const foldersStore = tx.objectStore('folders');
+  const changes = tx.objectStore('libraryChanges');
+  const folders = await foldersStore.getAll();
+  if (folders.every((folder) => isFolderScope(folder.scope))) {
+    await tx.done;
+    return;
+  }
+  const projects = await projectsStore.getAll();
+  const clipMetas: ClipMeta[] = [];
+  let clipCursor = await clipsStore.openCursor();
+  while (clipCursor) {
+    clipMetas.push(clipCursor.value.meta);
+    clipCursor = await clipCursor.continue();
+  }
+  const next = normalizeFolderScopes(folders, projects, clipMetas);
+  let changed = next.folders.length !== folders.length;
+  const oldFolders = new Map(folders.map((folder) => [folder.id, folder]));
+  for (const folder of next.folders) {
+    const previous = oldFolders.get(folder.id);
+    if (previous && previous.scope === folder.scope && previous.name === folder.name && previous.createdAt === folder.createdAt) continue;
+    await foldersStore.put(folder);
+    await changes.put(changeOf('folder', folder.id, false));
+    changed = true;
+  }
+
+  const projectsById = new Map(projects.map((project) => [project.id, project]));
+  for (const project of next.projects) {
+    const previous = projectsById.get(project.id);
+    if (previous && previous.folderId !== project.folderId) {
+      await projectsStore.put(project);
+      await changes.put(changeOf('project', project.id, false));
+      changed = true;
+    }
+  }
+  const clipsById = new Map(clipMetas.map((meta) => [meta.id, meta]));
+  for (const meta of next.clips) {
+    const previous = clipsById.get(meta.id);
+    if (previous && previous.folderId !== meta.folderId) {
+      const record = await clipsStore.get(meta.id);
+      if (!record) continue;
+      await clipsStore.put({ ...record, meta });
+      await changes.put(changeOf('clip', meta.id, false));
+      changed = true;
+    }
+  }
+  await tx.done;
+  if (changed) markLibraryChanged();
+}
+
+function checkFolderScope(folder: ClipFolder | undefined, id: string | null | undefined, scope: FolderScope): void {
+  if (id == null) return;
+  if (!folder || folder.scope !== scope) throw new Error(`Folder "${id}" does not belong to the ${scope} asset type`);
 }
 
 /** Lists complete saved project documents, ordered by descending update time. */
@@ -246,9 +311,10 @@ export { ProjectSaveConflictError };
 
 async function writeProject(p: Project, expectedVersion?: LibraryVersion): Promise<LibraryVersion> {
   const d = await db();
-  const tx = d.transaction(['projects', 'libraryChanges'], 'readwrite');
+  const tx = d.transaction(['projects', 'folders', 'libraryChanges'], 'readwrite');
   const projectStore = tx.objectStore('projects');
   const changes = tx.objectStore('libraryChanges');
+  if (p.folderId != null) checkFolderScope(await tx.objectStore('folders').get(p.folderId), p.folderId, 'project');
   if (expectedVersion) {
     const key = libraryRecordKey('project', p.id);
     const [existing, change] = await Promise.all([projectStore.get(p.id), changes.get(key)]);
@@ -353,7 +419,10 @@ export async function getClip(id: string): Promise<ClipRecord | undefined> {
 /** Inserts or replaces a complete clip record, keyed by `meta.id`. */
 export async function putClip(rec: ClipRecord): Promise<void> {
   const d = await db();
-  const tx = d.transaction(['clips', 'libraryChanges'], 'readwrite');
+  const tx = d.transaction(['clips', 'folders', 'libraryChanges'], 'readwrite');
+  if (rec.meta.folderId != null) {
+    checkFolderScope(await tx.objectStore('folders').get(rec.meta.folderId), rec.meta.folderId, rec.meta.kind);
+  }
   await tx.objectStore('clips').put(rec);
   await tx.objectStore('libraryChanges').put(changeOf('clip', rec.meta.id, false));
   await tx.done;
@@ -366,11 +435,13 @@ export async function putClip(rec: ClipRecord): Promise<void> {
  */
 export async function updateClipMeta(id: string, patch: Partial<ClipMeta>): Promise<void> {
   const d = await db();
-  const tx = d.transaction(['clips', 'libraryChanges'], 'readwrite');
+  const tx = d.transaction(['clips', 'folders', 'libraryChanges'], 'readwrite');
   const clips = tx.objectStore('clips');
   const rec = await clips.get(id);
   if (rec) {
-    await clips.put({ ...rec, meta: { ...rec.meta, ...patch, id } });
+    const meta = { ...rec.meta, ...patch, id };
+    if (meta.folderId != null) checkFolderScope(await tx.objectStore('folders').get(meta.folderId), meta.folderId, meta.kind);
+    await clips.put({ ...rec, meta });
     await tx.objectStore('libraryChanges').put(changeOf('clip', id, false));
   }
   await tx.done;
@@ -387,14 +458,19 @@ export async function deleteClip(id: string): Promise<void> {
   markLibraryChanged();
 }
 
-/** Lists all folders in locale-aware ascending name order. */
-export async function listFolders(): Promise<ClipFolder[]> {
-  const all = await (await db()).getAll('folders');
-  return all.sort((a, b) => a.name.localeCompare(b.name));
+/** Lists folders in locale-aware ascending name order, optionally restricted to one asset type. */
+export async function listFolders(scope?: FolderScope): Promise<ClipFolder[]> {
+  const d = await db();
+  await migrateFolderScopes(d);
+  const all = await d.getAll('folders');
+  return all
+    .filter((folder) => !scope || folder.scope === scope)
+    .sort((a, b) => a.name.localeCompare(b.name));
 }
 
 /** Inserts or replaces a clip folder, keyed by its ID. */
 export async function putFolder(f: ClipFolder): Promise<void> {
+  if (!isFolderScope(f.scope)) throw new TypeError('A folder must belong to one asset type');
   const d = await db();
   const tx = d.transaction(['folders', 'libraryChanges'], 'readwrite');
   await tx.objectStore('folders').put(f);
@@ -403,24 +479,32 @@ export async function putFolder(f: ClipFolder): Promise<void> {
   markLibraryChanged();
 }
 
-/** Deletes a folder; its projects and clips stay in the library, unfiled. */
+/** Deletes one scoped folder and unfills only records from that asset type. */
 export async function deleteFolder(id: string): Promise<void> {
   const d = await db();
   const tx = d.transaction(['folders', 'projects', 'clips', 'libraryChanges'], 'readwrite');
-  await tx.objectStore('folders').delete(id);
+  const folders = tx.objectStore('folders');
+  const folder = await folders.get(id);
+  if (!folder || !isFolderScope(folder.scope)) {
+    await tx.done;
+    throw new Error('This folder no longer exists');
+  }
+  await folders.delete(id);
   await tx.objectStore('libraryChanges').put(changeOf('folder', id, true));
-  let project = await tx.objectStore('projects').openCursor();
-  while (project) {
-    if (project.value.folderId === id) {
-      const next = { ...project.value, folderId: null };
-      await project.update(next);
-      await tx.objectStore('libraryChanges').put(changeOf('project', next.id, false));
+  if (folder.scope === 'project') {
+    let project = await tx.objectStore('projects').openCursor();
+    while (project) {
+      if (project.value.folderId === id) {
+        const next = { ...project.value, folderId: null };
+        await project.update(next);
+        await tx.objectStore('libraryChanges').put(changeOf('project', next.id, false));
+      }
+      project = await project.continue();
     }
-    project = await project.continue();
   }
   let cur = await tx.objectStore('clips').openCursor();
   while (cur) {
-    if (cur.value.meta.folderId === id) {
+    if (cur.value.meta.folderId === id && cur.value.meta.kind === folder.scope) {
       await cur.update({ ...cur.value, meta: { ...cur.value.meta, folderId: null } });
       await tx.objectStore('libraryChanges').put(changeOf('clip', cur.value.meta.id, false));
     }
@@ -465,6 +549,7 @@ export async function gcMedia(keep: string[] = []): Promise<void> {
 /** Materializes every active record and deletion tombstone needed by the native recovery mirror. */
 export async function listLocalLibraryRecords(): Promise<LocalLibraryRecord[]> {
   const d = await db();
+  await migrateFolderScopes(d);
   const changes = new Map((await d.getAll('libraryChanges')).map((change) => [change.key, change]));
   const active = new Set<string>();
   const out: LocalLibraryRecord[] = [];

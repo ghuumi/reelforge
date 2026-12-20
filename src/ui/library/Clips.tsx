@@ -51,7 +51,7 @@ async function saveClipToDevice(id: string) {
   if (file) downloadBlob(file, file.name);
 }
 
-/** One typed library tab with shared folders, search and reusable-asset actions. */
+/** One typed library tab with asset-scoped folders, search and reusable-asset actions. */
 export function ClipsLibrary({ kind, refreshVersion = 0 }: { kind: LibraryAssetKind; refreshVersion?: number }) {
   const [rows, setRows] = useState<Row[] | null>(null);
   const [folders, setFolders] = useState<ClipFolder[]>([]);
@@ -62,7 +62,7 @@ export function ClipsLibrary({ kind, refreshVersion = 0 }: { kind: LibraryAssetK
 
   /** Reloads clip/folder metadata and recovers by showing an empty list on failure. */
   const refresh = () => {
-    void Promise.all([listClips(), listFolders()])
+    void Promise.all([listClips(), listFolders(kind)])
       .then(([r, f]) => {
         setRows(r);
         setFolders(f);
@@ -74,7 +74,7 @@ export function ClipsLibrary({ kind, refreshVersion = 0 }: { kind: LibraryAssetK
         toast('Could not read library assets', 'error');
       });
   };
-  useEffect(refresh, [refreshVersion]);
+  useEffect(refresh, [refreshVersion, kind]);
 
   const allOfKind = useMemo(() => rows?.filter((row) => row.meta.kind === kind) ?? [], [rows, kind]);
   const shown = useMemo(() => filterClips(rows?.map((r) => r.meta) ?? [], { folder, kind, query }), [rows, folder, kind, query]);
@@ -93,7 +93,7 @@ export function ClipsLibrary({ kind, refreshVersion = 0 }: { kind: LibraryAssetK
   /** Creates a folder and immediately selects it in the filter chips. */
   const addFolder = async () => {
     try {
-      const created = await createLibraryFolder(folders);
+      const created = await createLibraryFolder(kind, folders);
       if (!created) return;
       setFolders((current) => [...current.filter((item) => item.id !== created.id), created].sort((a, b) => a.name.localeCompare(b.name)));
       setFolder(created.id);
@@ -104,7 +104,7 @@ export function ClipsLibrary({ kind, refreshVersion = 0 }: { kind: LibraryAssetK
     }
   };
 
-  /** Renames or deletes a shared folder and refreshes every affected list. */
+  /** Renames or deletes this tab's scoped folder and refreshes its list. */
   const folderMenu = async (f: ClipFolder) => {
     try {
       const changed = await manageLibraryFolder(f);
@@ -119,7 +119,7 @@ export function ClipsLibrary({ kind, refreshVersion = 0 }: { kind: LibraryAssetK
 
   /** Lets a clip move to a folder, become unfiled, or create/select a new folder. */
   const moveTo = async (c: ClipMeta) => {
-    const choice = await chooseLibraryFolder({ title: `Move "${c.name}"`, currentId: c.folderId, folders });
+    const choice = await chooseLibraryFolder({ title: `Move "${c.name}"`, currentId: c.folderId, scope: kind, folders });
     if (!choice) return;
     const target = choice.folderId;
     if (target === c.folderId) return;
@@ -132,7 +132,7 @@ export function ClipsLibrary({ kind, refreshVersion = 0 }: { kind: LibraryAssetK
   const useInProject = async (c: ClipMeta) => {
     const file = await clipFile(c.id);
     if (!file) return;
-    const folderChoice = await chooseLibraryFolder({ title: 'Add project to folder', currentId: c.folderId, folders });
+    const folderChoice = await chooseLibraryFolder({ title: 'Add project to folder', currentId: null, scope: 'project' });
     if (!folderChoice) return;
     const p = newProject(c.name);
     p.folderId = folderChoice.folderId;

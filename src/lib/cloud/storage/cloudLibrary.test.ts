@@ -163,6 +163,21 @@ describe('shared catalog navigation and transfer', () => {
     expect(page.files.map((file) => file.name)).toEqual([asset.name, asset.name]);
     expect(http.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true);
   });
+  it('keeps managed asset folder paths as navigable virtual directories', async () => {
+    http.mockImplementation(async () => json({ assets: [
+      { ...asset, folderPath: 'Campaigns/2026' },
+    ] }));
+
+    expect((await listLibrary(connection)).folders.map((folder) => folder.path)).toEqual(['Reels/']);
+    expect((await listLibrary(connection, { prefix: 'Reels/' })).folders.map((folder) => folder.path)).toEqual(['Reels/Campaigns/']);
+    expect((await listLibrary(connection, { prefix: 'Reels/Campaigns/' })).folders.map((folder) => folder.path)).toEqual(['Reels/Campaigns/2026/']);
+    const file = (await listLibrary(connection, { prefix: 'Reels/Campaigns/2026/' })).files[0];
+    expect(file.path).toBe(`Reels/Campaigns/2026/${encodeURIComponent(asset.assetId)}`);
+  });
+  it('rejects traversal or empty segments in a managed asset folder path', async () => {
+    http.mockResolvedValueOnce(json({ assets: [{ ...asset, folderPath: 'Campaigns/../private' }] }));
+    await expect(listLibrary(connection)).rejects.toThrow(/invalid folder path/i);
+  });
   it('downloads an existing read-only upload through its original signed grant, never broker Bearer', async () => {
     http.mockResolvedValueOnce(json({ assets: [{ ...asset, readOnly: true, sha256: '' }] }))
       .mockResolvedValueOnce(json(grant))
@@ -202,10 +217,13 @@ describe('shared catalog navigation and transfer', () => {
       .mockResolvedValueOnce(new Response(null, { status: 201 }))
       .mockResolvedValueOnce(new Response(null, { status: 201 }))
       .mockResolvedValueOnce(json(asset));
-    const result = await uploadLibraryReel(connection, new Blob(['video']), asset.name);
-    expect(result).toEqual({ blobName: `Reels/${asset.name}`, size: 5 });
+    const result = await uploadLibraryReel(connection, new Blob(['video']), asset.name, { folderPath: 'Campaigns/2026' });
+    expect(result).toEqual({ blobName: `Reels/Campaigns/2026/${asset.name}`, size: 5 });
     const request = JSON.parse(String(http.mock.calls[0][1]?.body));
-    expect(request).toMatchObject({ kind: 'video', role: 'reel', bytes: 5, sha256: digest, mimeType: 'video/mp4' });
+    expect(request).toMatchObject({
+      kind: 'video', role: 'reel', folderPath: 'Campaigns/2026',
+      bytes: 5, sha256: digest, mimeType: 'video/mp4',
+    });
     const storageCalls = http.mock.calls.slice(1, 3);
     for (const [url, init] of storageCalls) {
       expect(String(url)).toContain('/library/assets/reel-1/v2.mp4?');

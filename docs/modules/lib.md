@@ -91,6 +91,9 @@ describes how those contracts cooperate.
   `CloudFolder`/`CloudFile`/`CloudEntry`/`CloudListing`, `ListOptions`,
   `DownloadOptions`/`DownloadProgress`, `canListCloudFiles`, `signedBlobUrl`,
   `containerLabel`, `parseBlobList`, `listAzureBlobs` and `downloadAzureBlob`.
+  `cleanCloudFolderPath` retains slash-separated directory segments while
+  sanitizing each one, so generated upload names do not flatten a caller's
+  directory shape.
 - **`cloud/transfers/cloudBrowse.ts`** — pure helpers behind the file explorer: `fileKind`,
   `mimeFor`, `isMedia`, `isVisual`, `displayName`, `breadcrumbs`,
   `relativeFolder`, `parentPrefix`, `filterEntries`, `sortEntries`,
@@ -304,11 +307,15 @@ The database is named `reelforge`, currently schema version 3.
 | `thumbs` | `id` key path | `ThumbRecord` | Derived JPEG strips and spacing |
 | `peaks` | `id` key path | `PeakRecord` | Derived normalized waveform bytes |
 | `clips` | `meta.id` key path | `ClipRecord` | Saved library file, metadata and optional poster |
-| `folders` | `id` key path | `ClipFolder` | Clip-library organization |
+| `folders` | `id` key path | `ClipFolder` | Organization scoped to Projects, Clips, Sounds, GIFs or Images |
 | `libraryChanges` | `key` (`kind` + NUL + ID) | `{ kind, id, version, deleted }` | Conflict versions and deletion tombstones for Android recovery |
 
 Version 1 created projects/media/derived stores. Version 2 added clips and
 folders without removing existing records. Version 3 adds `libraryChanges`.
+Version 4 assigns every folder a `scope`; one legacy global folder referenced by
+several asset types is split into independent records and its references are
+remapped. New folders can only be read, assigned or deleted within their own
+scope.
 `listClips` uses a cursor and returns metadata/posters only, avoiding transfer
 of clip source blobs.
 
@@ -316,7 +323,8 @@ Deleting a project runs `gcMedia`. It scans all remaining saved projects through
 `projectMediaIds`; media IDs that no project references (except explicit
 temporary `keep` IDs) lose their `media`, `thumbs` and `peaks` records together.
 Deleting a folder is different: in one transaction it removes the folder and
-sets affected clip `folderId` values to `null`, so clips remain in the library.
+sets only matching project or asset `folderId` values to `null`. A same-named
+folder in another tab is a different record and is unaffected.
 
 Storage estimates and persistence permission are browser-owned and therefore
 best-effort. Unsupported APIs or denied requests resolve to zero/false without
@@ -479,10 +487,12 @@ An `.rfbackup` is a versioned, single-pass binary container:
 | u32 index length | "RFBACKUP"
 ```
 
-The index contains build/time metadata, settings, folders, projects, media
-descriptors and clips, and optionally `extras`: a section for each feature that
-keeps its own data (see below). Blob descriptors carry offsets, lengths and MIME
-hints. The terminal marker allows a stopped/native write or truncated copy to be
+The index contains build/time metadata, settings, asset-scoped folders, projects,
+media descriptors and clips, and optionally `extras`: a section for each feature
+that keeps its own data (see below). Blob descriptors carry offsets, lengths and
+MIME hints. Folder scope is additive format-1 data; legacy global folders are
+split using project and clip references as they are restored. The terminal marker
+allows a stopped/native write or truncated copy to be
 identified as `incomplete`.
 
 Format 1 describes the physical envelope, and the header and JSON index must
@@ -544,7 +554,7 @@ do not interpret it.
 Restore is a safe merge:
 
 1. detect existing folders, clips and media;
-2. write missing folders first;
+2. scope legacy folders and write missing folders first;
 3. add missing source files and clips;
 4. hand each section whose feature this build has to that `BackupExtra.restore`,
    with a way to open its files; a section from a feature this build lacks stays

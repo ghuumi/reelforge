@@ -9,6 +9,7 @@ import { ReelUploadButton } from '../../editor/export/ReelUploadButton';
 import { confirmDialog } from '../../shared/dialog';
 import { selectCloudBrowseSource } from '../../../lib/cloud/authentication/cloudAccess';
 import type { AzureBlobConnection } from '../../../lib/cloud/storage/cloudStorage';
+import { listFolders } from '../../../lib/db';
 
 const settings = {
   tenantId: '11111111-1111-4111-8111-111111111111', clientId: '22222222-2222-4222-8222-222222222222',
@@ -49,6 +50,7 @@ vi.mock('../../../lib/cloud/storage/cloudLibrary', async (original) => ({
   connectLibrary: vi.fn(),
   uploadLibraryReel: vi.fn(async () => ({ blobName: 'Reels/video.mp4', size: 5 })),
 }));
+vi.mock('../../../lib/db', () => ({ listFolders: vi.fn(async () => []) }));
 vi.mock('../../../lib/platform/device', () => ({
   holdWakeLock: () => () => {},
   pickFiles: async () => [new File(['video'], 'video.mp4', { type: 'video/mp4' })],
@@ -190,4 +192,26 @@ it('keeps finished exports local until Upload to Reels is tapped', async () => {
   click!();
   await vi.waitFor(() => expect(uploadLibraryReel).toHaveBeenCalledWith(connection, expect.any(File), 'export.mp4', expect.anything()));
   expect(onBusy.mock.calls.map(([busy]) => busy)).toEqual([true, false]);
+});
+it('preserves the exported project folder below the Reels cloud category', async () => {
+  harness.connection = connection;
+  vi.mocked(listFolders).mockResolvedValue([{ id: 'folder', name: 'Campaign/2026', createdAt: 1, scope: 'project' }]);
+  const onBusy = vi.fn();
+  const node = ReelUploadButton({
+    file: new File(['video'], 'export.mp4', { type: 'video/mp4' }),
+    projectFolderId: 'folder',
+    onBusy,
+  });
+  let click: (() => void) | undefined;
+  Children.forEach(node?.props.children, (child) => {
+    if (isValidElement<Props>(child) && child.type === 'button') click = child.props.onClick;
+  });
+  click!();
+  await vi.waitFor(() => expect(uploadLibraryReel).toHaveBeenCalledWith(
+    connection,
+    expect.any(File),
+    'export.mp4',
+    expect.objectContaining({ folderPath: 'Campaign/2026' }),
+  ));
+  expect(listFolders).toHaveBeenCalledWith('project');
 });
