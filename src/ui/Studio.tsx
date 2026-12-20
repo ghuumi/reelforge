@@ -73,7 +73,9 @@ import { clamp, formatBytes, formatClock, formatDuration, formatFullClock, parse
 import { experimental, type SocialLink, type YouTubeDownloadedSection } from '@experimental';
 import { canUseYouTubeApi, searchYouTube, youTubeDetails, type YtVideo } from '../lib/youtube';
 import { toast } from '../state/editor/store';
+import { readAppWarningPreference, subscribeAppWarnings } from '../state/appWarnings';
 import { prettyName } from './editor/actions';
+import { AppWarningChoice } from './shared/AppWarningChoice';
 import { BackgroundRemovalControls } from './shared/BackgroundRemovalControls';
 import { CameraSnippet } from './camera/CameraSnippet';
 import { loadPrefs, Progress, savePrefs, Segmented } from './shared/common';
@@ -155,6 +157,23 @@ export function Studio() {
   // Only Reelly? Experimental can download from YouTube; every other build plays the link and marks times.
   const ytDownload = native ? experimental.YouTubeDownload : null;
   const socialDownload = experimental.SocialDownload;
+  const [warningPreference, setWarningPreference] = useState(readAppWarningPreference);
+  useEffect(
+    () => subscribeAppWarnings(() => setWarningPreference(readAppWarningPreference())),
+    [],
+  );
+  const downloadServices =
+    experimental.YouTubeDownload && experimental.SocialDownload
+      ? 'YouTube, TikTok, and Instagram'
+      : experimental.YouTubeDownload
+        ? 'YouTube'
+        : 'TikTok and Instagram';
+  const showWebDownloadWarning =
+    !recordingOnly &&
+    !native &&
+    !source &&
+    warningPreference !== 'hide' &&
+    !!(experimental.YouTubeDownload || experimental.SocialDownload);
 
   useEffect(() => {
     void listFolders().then(setFolders);
@@ -990,21 +1009,15 @@ export function Studio() {
         )}
       </form>}
 
-      {!recordingOnly && !native && !source && (experimental.YouTubeDownload || experimental.SocialDownload) && (
+      {showWebDownloadWarning && (
         <div className="notice" role="note">
           <Smartphone size={20} aria-hidden />
           <div className="body">
-            <b>
-              {experimental.YouTubeDownload && experimental.SocialDownload
-                ? 'YouTube, TikTok and Instagram downloads need the Android app'
-                : experimental.YouTubeDownload
-                  ? 'YouTube downloads need the Android app'
-                  : 'TikTok and Instagram downloads need the Android app'}
-            </b>
+            <b>{downloadServices} downloads need the Android app</b>
             <p>
-              Browsers block them. Here you can watch a YouTube link and mark times, or capture a video, sound, still image or GIF from a file on this
-              device with the folder button.
+              You can still open a supported video link or choose a file from this device. Browsers cannot download directly from {downloadServices}. Open the Android app when you need those downloads.
             </p>
+            {warningPreference === 'ask' && <AppWarningChoice />}
           </div>
         </div>
       )}

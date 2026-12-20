@@ -96,16 +96,17 @@ it('shows a startup warning and persistent guidance for inaccessible recovery fi
     restored: 1, mirrored: false, records: 1, skipped: 1, permissionRequired: true, warning: 'Documents access is denied.',
   });
   render();
-  await vi.waitFor(() => expect(toast).toHaveBeenCalledWith('Documents access is denied.', 'error'));
-  expect(toast).toHaveBeenCalledWith(expect.stringContaining('damaged and skipped'), 'error');
+  await vi.waitFor(() => {
+    render();
+    expect(nodes.some((node) =>
+      node.type === 'p' &&
+      Children.toArray(node.props.children).join('').includes('extra safety copy could not be opened'),
+    )).toBe(true);
+  });
   expect(toast).toHaveBeenCalledWith(expect.stringContaining('Recovered 1'), 'success');
   render();
-  expect(button('Back up and restore')).toBeDefined();
-  expect(button('Allow recovery copy')).toBeUndefined();
-  expect(nodes.some((node) => node.type === 'p' && Children.toArray(node.props.children).join('').includes('Keep the files'))).toBe(true);
-  button('Recover from the folder')!.props.onClick!();
-  render();
-  expect(nodes.find((node) => node.props.recoverOnOpen !== undefined)?.props.recoverOnOpen).toBe(true);
+  expect(button('Open backup tools')).toBeDefined();
+  expect(button('Allow an extra copy')).toBeUndefined();
 });
 
 it('shows a warning returned after the permission request', async () => {
@@ -122,11 +123,11 @@ it('shows a warning returned after the permission request', async () => {
   render();
   await vi.waitFor(() => {
     render();
-    expect(button('Allow recovery copy')).toBeDefined();
+    expect(button('Allow an extra copy')).toBeDefined();
   });
-  button('Allow recovery copy')!.props.onClick!();
-  await vi.waitFor(() => expect(toast).toHaveBeenCalledWith('Documents access is denied.', 'error'));
+  button('Allow an extra copy')!.props.onClick!();
+  await vi.waitFor(() => expect(syncNativeLibrary).toHaveBeenCalledTimes(2));
   render();
-  expect(button('Back up and restore')).toBeDefined();
-  expect(button('Allow recovery copy')).toBeUndefined();
+  expect(button('Find saved projects')).toBeDefined();
+  expect(button('Allow an extra copy')).toBeUndefined();
 });

@@ -1,4 +1,4 @@
-import { ChevronRight, CloudUpload, DatabaseBackup, HardDrive, Palette, Settings as SettingsIcon, ShieldCheck } from 'lucide-react';
+import { ChevronRight, CloudUpload, DatabaseBackup, HardDrive, Palette, Settings as SettingsIcon, ShieldCheck, TriangleAlert } from 'lucide-react';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { afterClosing } from '../../lib/navigation/back';
@@ -25,6 +25,7 @@ import { ago, formatBytes } from '../../lib/shared/util';
 import { STYLES } from '../../state/appearance/appearance';
 import { useTheme } from '../../state/appearance/theme';
 import { toast } from '../../state/editor/store';
+import { readAppWarningPreference, saveAppWarningPreference, subscribeAppWarnings } from '../../state/appWarnings';
 import { AppearanceSheet } from './AppearanceSheet';
 import { BackupSheet } from './BackupSheet';
 import { Progress, Sheet } from '../shared/common';
@@ -112,6 +113,12 @@ export function SettingsSheet({ onClose, onStorage, onAppearance, onBackup }: Se
   useSyncExternalStore(subscribeCloudConnection, cloudConnectionRevision, cloudConnectionRevision);
   const cloud = readCloudConnection();
   const library = readLibraryConnection();
+  const warningPreference = useSyncExternalStore(
+    subscribeAppWarnings,
+    readAppWarningPreference,
+    readAppWarningPreference,
+  );
+  const showAppWarnings = warningPreference !== 'hide';
   const persistSupported = typeof navigator !== 'undefined' && typeof navigator.storage?.persist === 'function';
 
   useEffect(() => {
@@ -247,6 +254,23 @@ export function SettingsSheet({ onClose, onStorage, onAppearance, onBackup }: Se
               </small>
             </span>
             <ChevronRight size={20} aria-hidden />
+          </button>
+          <button
+            className="settings-row"
+            role="switch"
+            aria-checked={showAppWarnings}
+            onClick={() => saveAppWarningPreference(showAppWarnings ? 'hide' : 'show')}
+          >
+            <span className="settings-row-icon" aria-hidden>
+              <TriangleAlert size={21} />
+            </span>
+            <span className="settings-row-copy">
+              <b>Helpful app warnings</b>
+              <small>
+                {showAppWarnings ? 'Capability and recovery reminders are shown.' : 'Capability and recovery reminders are hidden.'} Action errors still appear.
+              </small>
+            </span>
+            <i className="switch" aria-hidden />
           </button>
           <button className="settings-row" onClick={onBackup}>
             <span className="settings-row-icon" aria-hidden>

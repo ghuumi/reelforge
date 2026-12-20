@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CLOUD_STORAGE_KEY, parseAzureContainerUrl } from '../../lib/cloud/storage/cloudStorage';
 import { AUTO_BACKUP_SETTINGS_KEY } from '../../lib/backup/autoBackupSettings';
 import { INCOMPLETE_AUTO_BACKUP_KEY, LAST_BACKUP_KEY } from '../../lib/backup/backupReminder';
+import { APP_WARNING_PREFERENCE_KEY } from '../../state/appWarnings';
 import { BackupSheet } from './BackupSheet';
 import { Home } from '../home/Home';
 import { SettingsSheet } from './SettingsButton';
@@ -43,6 +44,36 @@ describe('home settings', () => {
     expect(html).toContain('Connect storage account');
     expect(html).toContain('Projects stay local unless you explicitly upload');
     expect(html).not.toContain('Android permissions');
+  });
+
+  it('asks once about app warnings and remembers the choice', () => {
+    const localStorage = memoryStorage();
+    vi.stubGlobal('localStorage', localStorage);
+    vi.stubGlobal('window', { localStorage, sessionStorage: memoryStorage() });
+
+    const first = renderToStaticMarkup(<Home />);
+    expect(first).toContain('Editing still works here');
+    expect(first).toContain('Keep showing helpful messages like this?');
+
+    localStorage.setItem(APP_WARNING_PREFERENCE_KEY, 'hide');
+    const hidden = renderToStaticMarkup(<Home />);
+    expect(hidden).not.toContain('Editing still works here');
+
+    const settings = renderToStaticMarkup(
+      <SettingsSheet
+        onClose={() => undefined}
+        onStorage={() => undefined}
+        onAppearance={() => undefined}
+        onBackup={() => undefined}
+      />,
+    );
+    expect(settings).toContain('Helpful app warnings');
+    expect(settings).toContain('aria-checked="false"');
+
+    localStorage.setItem(APP_WARNING_PREFERENCE_KEY, 'show');
+    const visible = renderToStaticMarkup(<Home />);
+    expect(visible).toContain('Editing still works here');
+    expect(visible).not.toContain('Keep showing helpful messages like this?');
   });
 
   it('offers Android app settings only in the native app', () => {
