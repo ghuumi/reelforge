@@ -321,12 +321,17 @@ jobs:
           if gh api "repos/$GITHUB_REPOSITORY/releases/tags/android-latest" > "$RUNNER_TEMP/previous-release.json" 2> "$RUNNER_TEMP/previous-release.err"; then
             marker="$(node scripts/download-stats.mjs bank "$RUNNER_TEMP/previous-release.json" || true)"
             previous="$(jq -r '.name // ""' "$RUNNER_TEMP/previous-release.json" 2>/dev/null | sed -n 's/.*(build \([0-9][0-9]*\)).*/\1/p' || true)"
+            if ! [[ "$previous" =~ ^[0-9]+$ ]]; then
+              echo "::error::Couldn't read the build number from the current release's title, so it wasn't replaced: without it this build can't be checked for a version code downgrade. Fix the release title to include \"(build N)\" or delete the release."
+              exit 1
+            fi
           elif ! grep -q 'HTTP 404' "$RUNNER_TEMP/previous-release.err"; then
             cat "$RUNNER_TEMP/previous-release.err" >&2
             echo "::error::Couldn't read the current release, so it wasn't replaced: without it this build can't be checked for a version code downgrade. Re-run the job."
             exit 1
           fi
           # Android refuses a lower version code as a downgrade, so never replace a newer release with one.
+          # previous is empty only when there is no release yet.
           if [ -n "$previous" ] && [ "$APP_VERSION_CODE" -lt "$previous" ]; then
             echo "::error::This build's version code ($APP_VERSION_CODE) is lower than the published build $previous, so Android would refuse it as a downgrade. The run number restarted (was this workflow renamed?). Raise VERSION_CODE_OFFSET in this workflow so the version code is at least $previous before publishing."
             exit 1

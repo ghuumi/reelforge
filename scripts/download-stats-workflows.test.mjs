@@ -59,6 +59,13 @@ describe('APK version code and checksum', () => {
     expect(publish.indexOf(readFailure[0])).toBeLessThan(publish.indexOf('gh release delete'));
   });
 
+  it('stops publishing when the current release title has no build number', () => {
+    const unreadable = publish.match(/if ! \[\[ "\$previous" =~ \^\[0-9\]\+\$ \]\]; then\n([\s\S]*?)\n\s*fi\n/);
+    expect(unreadable?.[1]).toContain("Couldn't read the build number");
+    expect(unreadable?.[1]).toContain('exit 1');
+    expect(publish.indexOf(unreadable[0])).toBeLessThan(publish.indexOf('gh release delete'));
+  });
+
   it('uses the offset version code everywhere instead of the raw run number', () => {
     for (const yaml of [workflow, experimental]) {
       expect(section(yaml, 'env')).toMatch(/^\s+VERSION_CODE_OFFSET: \d+$/m);
