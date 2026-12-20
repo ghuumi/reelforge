@@ -42,6 +42,40 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+          cache: gradle
+          # Restore the Gradle cache the apk job saves for the same Gradle files, but never save one here: this job
+          # resolves through the mirror below, so its cache would send the apk job back to Maven Central for every module.
+          cache-read-only: true
+      # Maven Central answers GitHub's runners with 429 Too Many Requests, and the cache misses whenever the Gradle
+      # files change. This init script reaches both builds, including the legacy worktree, without changing that
+      # commit: the first Maven Central entry in each repository list points at Google's mirror instead, and Maven
+      # Central itself is added right after it as a fallback for anything the mirror lacks.
+      - name: Resolve Maven Central through Google's mirror
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/maven-central-mirror.gradle <<'EOF'
+          def mirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
+          def announced = false
+          def preferMirror = { RepositoryHandler repositories ->
+            def done = false
+            repositories.whenObjectAdded { repository ->
+              if (!done && repository instanceof MavenArtifactRepository && repository.url?.host == 'repo.maven.apache.org') {
+                done = true
+                def central = repository.url
+                repository.url = mirror
+                repositories.maven { name = 'MavenCentralFallback'; url = central }
+                if (!announced) {
+                  announced = true
+                  logger.lifecycle("Resolving Maven Central through Google's mirror first: $mirror")
+                }
+              }
+            }
+          }
+          allprojects {
+            preferMirror(buildscript.repositories)
+            preferMirror(repositories)
+          }
+          EOF
       - name: Prepare one test signing key
         run: |
           set -euo pipefail

@@ -265,9 +265,14 @@ after the trim, not the red lead-in of `scripts/upgrade.webm`. Use a disposable
 emulator only: this test uninstalls its baseline package. Every DevTools wait in
 `scripts/android-upgrade-e2e.mjs` has a time limit, and the socket is reopened
 if the WebView drops it, so a lost connection is retried instead of ending the
-run (a wait that never settled made Node exit with code 13). Like the `apk`
-job, the Gradle builds retry up to three times when Maven Central answers
-`429 Too Many Requests`.
+run (a wait that never settled made Node exit with code 13). Maven Central
+rate limits GitHub's runners, so the job restores the `apk` job's Gradle cache
+read-only (it never replaces that cache), and a Gradle init script in
+`~/.gradle/init.d` resolves Maven Central through Google's mirror,
+`maven-central.storage-download.googleapis.com`, with Maven Central itself added
+right after the mirror as a fallback. The script reaches the legacy worktree too,
+without changing that commit. Like the `apk` job, the Gradle builds still retry
+up to three times when Maven Central answers `429 Too Many Requests`.
 
 When `android-latest` is replaced, the workflow carries its previous counted
 downloads into an invisible `rf-banked-downloads` release-note marker. That marker
