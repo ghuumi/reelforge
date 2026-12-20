@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { serializeLook } from '../../state/appearance/appearance';
 import { LOOK_KEY, THEME_KEY } from '../../state/appearance/theme';
+import { APP_WARNING_PREFERENCE_KEY } from '../../state/appWarnings';
 import type { ClipFolder, ClipMeta, MediaAsset, Project } from '../../types';
 import {
   BACKUP_EXTENSION,
@@ -301,6 +302,10 @@ describe('writing a backup', () => {
 
   it('includes the look setting', () => {
     expect(SETTING_KEYS).toContain(LOOK_KEY);
+  });
+
+  it('includes the app warning preference', () => {
+    expect(SETTING_KEYS).toContain(APP_WARNING_PREFERENCE_KEY);
   });
 
   it('backs up a saved look exactly as it is stored', async () => {

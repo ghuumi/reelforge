@@ -1262,7 +1262,7 @@ export function startNativeLibraryMirror(): void {
     })
       .then((result) => {
         window.dispatchEvent(new CustomEvent(LIBRARY_SYNC_PROGRESS_EVENT, { detail: null }));
-        if (result.warning) window.dispatchEvent(new CustomEvent(LIBRARY_SYNC_ERROR_EVENT, { detail: result.warning }));
+        window.dispatchEvent(new CustomEvent(LIBRARY_SYNC_ERROR_EVENT, { detail: result.warning ?? null }));
       })
       .catch((error) => {
         console.error('Could not synchronize the Reelly? recovery library.', error);

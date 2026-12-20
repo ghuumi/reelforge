@@ -3,7 +3,7 @@
  * app-install/backup notices, while route changes and pending-import handoff move
  * selected work into the editor or clip studio.
  */
-import { Clapperboard, Cloud, Copy, EllipsisVertical, Film, FolderInput, Pencil, Plus, RefreshCw, Scissors, ShieldCheck, Smartphone, Sparkles, Trash, TriangleAlert, Video, X } from 'lucide-react';
+import { Clapperboard, Cloud, Copy, EllipsisVertical, Film, FolderInput, Info, Pencil, Plus, RefreshCw, Scissors, ShieldCheck, Smartphone, Sparkles, Trash, Video, X } from 'lucide-react';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { experimental } from '@experimental';
 import type { ClipFolder, LibraryAssetKind, Project } from '../../types';
@@ -22,8 +22,10 @@ import { openCamera, openCloud, openProject, openStudio } from '../../lib/naviga
 import { ago, formatBytes, formatDuration, isAndroid, isIOS, isNativeApp, isStandalone, uid } from '../../lib/shared/util';
 import { useApp } from '../../state/app';
 import { drainEditorSaveQueue, flushProjectSaveChecked, toast } from '../../state/editor/store';
+import { readAppWarningPreference, subscribeAppWarnings } from '../../state/appWarnings';
 import { BackupSheet } from '../settings/BackupSheet';
 import { BackgroundDownloadNotice } from '../shared/BackgroundDownloadNotice';
+import { AppWarningChoice } from '../shared/AppWarningChoice';
 import { ClipsLibrary } from '../library/Clips';
 import { Progress, Segmented } from '../shared/common';
 import { confirmDialog, menuDialog, promptDialog } from '../shared/dialog';
@@ -69,11 +71,17 @@ export function Home() {
   const [remind, setRemind] = useState(false);
   const [recovery, setRecovery] = useState<LibrarySyncProgress | null>(null);
   const [recoveryPermission, setRecoveryPermission] = useState(false);
-  const [recoveryAccessWarning, setRecoveryAccessWarning] = useState<string | null>(null);
+  const [recoveryWarning, setRecoveryWarning] = useState(false);
+  const [recoverySkipped, setRecoverySkipped] = useState(0);
   const [allowingRecovery, setAllowingRecovery] = useState(false);
   // Bumped when a durable recovery merge may have changed clips/folders already mounted.
   const [restores, setRestores] = useState(0);
   const movedBackup = useSyncExternalStore(subscribeLegacyMove, pendingLegacyMove, () => null);
+  const warningPreference = useSyncExternalStore(
+    subscribeAppWarnings,
+    readAppWarningPreference,
+    readAppWarningPreference,
+  );
 
   // A backup sent from ReelForge's old address opens the restore preview, unless a backup sheet is already taking it.
   useEffect(() => {
@@ -112,8 +120,9 @@ export function Home() {
 
   useEffect(() => {
     const error = (event: Event) => {
-      const detail = (event as CustomEvent<string>).detail;
-      toast(detail ? `Recovery sync failed: ${detail}` : 'Could not sync the recovery library.', 'error');
+      const detail = (event as CustomEvent<string | null>).detail;
+      setRecoveryWarning(!!detail);
+      if (!detail) setRecoverySkipped(0);
     };
     window.addEventListener(LIBRARY_SYNC_ERROR_EVENT, error);
     return () => window.removeEventListener(LIBRARY_SYNC_ERROR_EVENT, error);
@@ -148,9 +157,8 @@ export function Home() {
       .then((result) => {
         if (!live) return;
         setRecoveryPermission(!!result.permissionRequired);
-        setRecoveryAccessWarning(result.permissionRequired && result.warning ? result.warning : null);
-        if (result.skipped) toast(`${result.skipped} recovery item${result.skipped === 1 ? ' was' : 's were'} damaged and skipped. The rest were kept safe.`, 'error');
-        if (result.warning) toast(result.warning, 'error');
+        setRecoveryWarning(!!result.warning);
+        setRecoverySkipped(result.skipped ?? 0);
         if (result.restored === 0) return;
         toast(`Recovered ${result.restored} projects or assets from Documents/ReelForge.`, 'success');
         refresh();
@@ -158,7 +166,7 @@ export function Home() {
       })
       .catch((error) => {
         console.error('Could not synchronize the Reelly? recovery library', error);
-        if (live) toast('Could not open the recovery copy in Documents/ReelForge.', 'error');
+        if (live) setRecoveryWarning(true);
       })
       .finally(() => live && setRecovery(null));
     return () => {
@@ -185,15 +193,14 @@ export function Home() {
     setAllowingRecovery(true);
     try {
       if (!(await requestNativeDocumentsPermission())) {
-        toast('Documents access is still off. Enable it in Android settings to keep a recovery copy.', 'error');
+        toast('Your phone is still blocking access to the extra safety copy. Turn it on in Android settings, then try again.', 'error');
         return;
       }
       setRecoveryPermission(false);
       const result = await syncNativeLibrary({ onProgress: setRecovery });
       setRecoveryPermission(!!result.permissionRequired);
-      setRecoveryAccessWarning(result.permissionRequired && result.warning ? result.warning : null);
-      if (result.skipped) toast(`${result.skipped} recovery item${result.skipped === 1 ? ' was' : 's were'} damaged and skipped. The rest were kept safe.`, 'error');
-      if (result.warning) toast(result.warning, 'error');
+      setRecoveryWarning(!!result.warning);
+      setRecoverySkipped(result.skipped ?? 0);
       if (result.restored > 0) {
         toast(`Recovered ${result.restored} projects or assets from Documents/ReelForge.`, 'success');
         refresh();
@@ -201,7 +208,7 @@ export function Home() {
       }
     } catch (error) {
       console.error('Could not enable the Reelly? recovery library', error);
-      toast('Could not open the recovery copy in Documents/ReelForge.', 'error');
+      toast('Reelly? could not make the extra safety copy in Documents. Check Documents access, then try again.', 'error');
     } finally {
       setRecovery(null);
       setAllowingRecovery(false);
@@ -251,6 +258,11 @@ export function Home() {
     projectCounts.set(id, (projectCounts.get(id) ?? 0) + 1);
   }
   const assetKind = ASSET_TABS[tab];
+  const recoveryNotice = recoveryPermission || recoveryWarning;
+  const videoNotice = !canEncodeVideo();
+  const showRecoveryNotice = warningPreference !== 'hide' && recoveryNotice;
+  const showVideoNotice =
+    warningPreference !== 'hide' && videoNotice && (warningPreference !== 'ask' || !recoveryNotice);
 
   return (
     <main className="home">
@@ -282,26 +294,41 @@ export function Home() {
           </div>
         </div>
       )}
-      {recoveryPermission && (
+      {showRecoveryNotice && (
         <div className="notice" role="note">
           <ShieldCheck size={20} aria-hidden />
           <div className="body">
-            {recoveryAccessWarning ? (
+            {recoverySkipped > 0 ? (
               <>
-                <b>Recovery copy is inaccessible</b>
-                <p>{recoveryAccessWarning} Keep the files in Documents/ReelForge safe. Recover from the folder and choose Documents, then ReelForge, to bring their projects into this install.</p>
-                <button className="secondary-btn" onClick={() => setBackupOpen('recover')}>Recover from the folder</button>
-                <button className="text-btn" onClick={() => setBackupOpen(true)}>Back up and restore</button>
+                <b>Your projects on this device are still available</b>
+                <p>{recoverySkipped} {recoverySkipped === 1 ? 'item in the extra safety copy could not be opened' : 'items in the extra safety copy could not be opened'}. The other saved items are safe. You can use the backup tools to save a new copy.</p>
+                <button className="secondary-btn" onClick={() => setBackupOpen(true)}>Open backup tools</button>
+              </>
+            ) : recoveryPermission && recoveryWarning ? (
+              <>
+                <b>You can still edit on this device</b>
+                <p>Your projects on this device are still available. Reelly? cannot open the extra safety copy in Documents/ReelForge right now. Allow access or use the backup tools to bring those saved files back.</p>
+                <div className="notice-actions">
+                  <button className="secondary-btn" onClick={() => setBackupOpen('recover')}>Find saved projects</button>
+                  <button className="text-btn" onClick={() => setBackupOpen(true)}>Open backup tools</button>
+                </div>
+              </>
+            ) : recoveryPermission ? (
+              <>
+                <b>You can still edit while you decide</b>
+                <p>Your current projects are still available on this device. Reelly? can make an extra safety copy in Documents if you allow it. That copy can help if the app is removed or changed.</p>
+                <button className="secondary-btn" disabled={allowingRecovery} onClick={() => void allowRecovery()}>
+                  {allowingRecovery ? 'Opening permission…' : 'Allow an extra copy'}
+                </button>
               </>
             ) : (
               <>
-                <b>Allow Documents to protect your library</b>
-                <p>Reelly? needs Documents access to keep the recovery copy in Documents/ReelForge. It will only ask when you choose Allow.</p>
-                <button className="secondary-btn" disabled={allowingRecovery} onClick={() => void allowRecovery()}>
-                  {allowingRecovery ? 'Opening permission…' : 'Allow recovery copy'}
-                </button>
+                <b>You can keep editing</b>
+                <p>Your current projects are still available on this device. Reelly? could not update the extra safety copy in Documents. You can keep editing and use the backup tools to save a copy yourself.</p>
+                <button className="secondary-btn" onClick={() => setBackupOpen(true)}>Open backup tools</button>
               </>
             )}
+            {warningPreference === 'ask' && <AppWarningChoice />}
           </div>
         </div>
       )}
@@ -315,12 +342,13 @@ export function Home() {
         />
       )}
       <InstallNotice />
-      {!canEncodeVideo() && (
+      {showVideoNotice && (
         <div className="notice" role="note">
-          <TriangleAlert size={20} aria-hidden />
+          <Info size={20} aria-hidden />
           <div className="body">
-            <b>This browser can't save videos yet</b>
-            <p>You can still edit, but to save the finished video update your phone's software, or open Reelly? in Chrome (Android) or Safari (iPhone).</p>
+            <b>Editing still works here</b>
+            <p>Your projects and editing tools still work. This browser cannot turn a finished edit into a video yet. Update your phone, or open Reelly? in Chrome on Android or Safari on iPhone, when you are ready to export.</p>
+            {warningPreference === 'ask' && <AppWarningChoice />}
           </div>
         </div>
       )}

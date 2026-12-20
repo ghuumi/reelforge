@@ -340,20 +340,20 @@ describe('running an automatic backup', () => {
     await expect(recovery).resolves.toEqual({ recoveryComplete: true });
   });
 
-  it('waits for Documents permission and preserves a specific warning', async () => {
+  it('waits for Documents permission and explains it in plain language', async () => {
     harness.sync.mockResolvedValue({
       recoveryComplete: false, mirrorPublication: 'not-attempted', permissionRequired: true,
       restored: 0, mirrored: false, records: 0,
     });
     await expect(runAutomaticBackupIfDue({ now: NOW })).resolves.toMatchObject({
-      kind: 'unavailable', message: expect.stringContaining('Allow recovery copy'),
+      kind: 'unavailable', message: expect.stringContaining('Allow an extra copy'),
     });
     harness.sync.mockResolvedValue({
       recoveryComplete: false, mirrorPublication: 'not-attempted', permissionRequired: true,
       restored: 0, mirrored: false, records: 0, warning: 'Documents access is denied.',
     });
     await expect(runAutomaticBackupIfDue({ now: NOW })).resolves.toMatchObject({
-      kind: 'unavailable', message: expect.stringContaining('Documents access is denied.'),
+      kind: 'unavailable', message: expect.stringContaining('extra safety copy in Documents'),
     });
     expect(harness.writeBackup).not.toHaveBeenCalled();
     expect(harness.mark).not.toHaveBeenCalled();

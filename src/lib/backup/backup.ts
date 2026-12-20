@@ -44,7 +44,7 @@ export const BACKUP_MIME = 'application/octet-stream';
 /** Preferences kept in localStorage that are worth carrying over to another install. */
 export const SETTING_KEYS = [
   'rf-theme', 'rf-look', 'rf-text-style', 'rf-studio', 'rf-export', 'rf-captions', 'rf-camera', 'rf-cloud-view',
-  CLOUD_BROWSE_SOURCE_KEY, MAKEUP_PRESETS_KEY, MICROSOFT_SETTINGS_KEY, LIBRARY_SETTINGS_KEY,
+  CLOUD_BROWSE_SOURCE_KEY, MAKEUP_PRESETS_KEY, MICROSOFT_SETTINGS_KEY, LIBRARY_SETTINGS_KEY, 'rf-app-warnings',
 ] as const;
 
 const MAGIC = new TextEncoder().encode('RFBACKUP');

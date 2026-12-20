@@ -180,9 +180,7 @@ export async function runAutomaticBackupIfDue(options: AutomaticBackupOptions = 
       if ('permissionRequired' in recovery && recovery.permissionRequired) {
         return {
           kind: 'unavailable',
-          message: recovery.warning
-            ? `Automatic backup is waiting for recovery. ${recovery.warning}`
-            : 'Automatic backup is waiting for Documents access. On Home, choose Allow recovery copy.',
+          message: 'Automatic backup needs access to the extra safety copy in Documents. Open Home and choose Allow an extra copy, or use Back up and restore.',
         };
       }
       throw new Error(recovery.warning || 'The recovery library could not be fully read.');

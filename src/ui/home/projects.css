@@ -140,6 +140,7 @@
 }
 
 .notice .body p {
+  max-width: 72ch;
   color: var(--dim);
   font-size: 13px;
 }
@@ -149,6 +150,22 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 4px;
+}
+
+.notice-choice {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.notice-choice b {
+  font-size: 14px;
+}
+
+.notice-choice p {
+  margin: 0;
 }
 
 .empty {
