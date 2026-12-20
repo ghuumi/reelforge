@@ -83,7 +83,7 @@ it.each([false, true])('offers the screen recording action on native: %s', (nati
   const start = vi.fn();
   window.addEventListener('reelforgeRecordScreen', start);
   render();
-  const button = find((node) => node.props['aria-label'] === (native ? 'Screen recording help' : 'Record screen'));
+  const button = find((node) => node.props['aria-label'] === 'Record screen');
   expect(button.disabled).toBe(false);
   button.onClick!();
   expect(start).toHaveBeenCalledOnce();

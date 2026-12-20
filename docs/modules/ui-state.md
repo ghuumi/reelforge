@@ -94,6 +94,11 @@ active export and its finished-video sheet mounted. `openStudioSource`
 passes a file and its origin in memory, once: `screen` starts in video mode,
 while only `cloud` displays the temporary cloud source notice.
 
+On Android, `ScreenRecorder` uses the `ReelForgeScreenRecording` plugin and
+foreground `MediaProjection` service. The service keeps recording while another
+app is in view; its notification can stop capture, and a completed cache file is
+read through bounded bridge chunks before AssetAndy receives it.
+
 ## Stores and ownership
 
 ### `useEditor`
