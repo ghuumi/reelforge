@@ -43,6 +43,7 @@ describe('Android update identity', () => {
       expect(workflow).toContain('echo "APP_VERSION_CODE=$code" >> "$GITHUB_ENV"');
     }
     expect(android).toContain('VERSION_CODE: ${{ env.APP_VERSION_CODE }}');
+    expect(android).toContain('VERSION_NAME: 1.${{ env.APP_VERSION_CODE }}');
     expect(experimental).toContain('VERSION_CODE="$code" VERSION_NAME="1.$code" ./gradlew assembleExperimental');
   });
 });
