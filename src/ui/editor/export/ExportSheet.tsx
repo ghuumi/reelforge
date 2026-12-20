@@ -258,7 +258,7 @@ export function ExportSheet({ onClose, autoStart }: { onClose: () => void; autoS
           <Download size={20} aria-hidden />
           Download
         </button>
-        <ReelUploadButton file={file} onBusy={setUploading} />
+        <ReelUploadButton file={file} projectFolderId={project?.folderId} onBusy={setUploading} />
         <p className="note">
           {isIOS
             ? 'To keep it in Photos, tap Share, then Save Video. You can post straight to TikTok, Instagram or YouTube from there too.'

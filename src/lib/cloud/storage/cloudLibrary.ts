@@ -5,6 +5,7 @@ import {
   signInMicrosoft, signOutMicrosoft, supportsMicrosoftStorage,
 } from '../authentication/azureIdentity';
 import {
+  cleanCloudFolderPath,
   CloudStorageError, suspendCloudStorage, downloadAzureBlob, notifyCloudConnectionChanged,
   uploadAzureBlobAt, type AzureSasConnection, type CloudFile, type CloudListing,
   type CloudUpload, type DownloadOptions, type ListOptions, type UploadProgress, type UploadRetry,
@@ -43,6 +44,8 @@ export interface LibraryAsset {
   state: 'pending' | 'committed';
   createdAt: string;
   readOnly?: boolean;
+  /** Optional virtual directory below the asset's category, preserved by compatible brokers. */
+  folderPath?: string;
 }
 
 interface Grant { assetId: string; assetVersion: number; url: string; expiresAt: string }
@@ -262,6 +265,26 @@ export const libraryCategory = (asset: LibraryAsset): string => ({
   artwork: 'Images', export: 'Exports', file: 'Files',
 })[asset.role] ?? 'Files';
 const assetKey = (connection: LibraryConnection, id: string) => `${connection.serviceAddress}|${id}`;
+function assetFolderPath(asset: LibraryAsset): string {
+  if (asset.folderPath === undefined) return '';
+  if (
+    typeof asset.folderPath !== 'string'
+    || !asset.folderPath
+    || asset.folderPath.length > 1024
+    || asset.folderPath.includes('\\')
+    || /[\u0000-\u001f\u007f]/.test(asset.folderPath)
+    || asset.folderPath.split('/').some((part) => !part || part === '.' || part === '..')
+  ) {
+    throw new CloudStorageError('The library returned an invalid folder path. Refresh or check the broker version.');
+  }
+  return asset.folderPath;
+}
+
+const libraryFilePath = (asset: LibraryAsset) => [
+  libraryCategory(asset),
+  ...(assetFolderPath(asset) ? assetFolderPath(asset).split('/') : []),
+  encodeURIComponent(asset.assetId),
+].join('/');
 
 export async function listLibrary(connection: LibraryConnection, options: ListOptions = {}): Promise<CloudListing> {
   const listing = await broker<Listing>(connection, 'library/assets', 'GET', undefined, options.signal);
@@ -278,18 +301,36 @@ export async function listLibrary(connection: LibraryConnection, options: ListOp
       || (!asset.readOnly && (typeof asset.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(asset.sha256)))) {
       throw new CloudStorageError('The library returned invalid file details. Refresh or check the broker version.');
     }
+    const path = libraryFilePath(asset);
     assets.set(assetKey(connection, asset.assetId), asset);
     files.push({
-      kind: 'file', name: asset.name, path: `${libraryCategory(asset)}/${encodeURIComponent(asset.assetId)}`,
+      kind: 'file', name: asset.name, path,
       contentType: asset.mimeType, size: asset.bytes,
       modified: Number.isFinite(Date.parse(asset.createdAt)) ? Date.parse(asset.createdAt) : null,
     });
   }
   const prefix = options.prefix ?? '';
   const matching = files.filter((file) => file.path.startsWith(prefix));
-  if (!prefix && options.delimiter !== null) {
-    const names = [...new Set(matching.map((file) => file.path.split('/')[0]))].sort();
-    return { prefix, files: [], folders: names.map((name) => ({ kind: 'folder', name, path: `${name}/` })), nextMarker: null };
+  if (options.delimiter !== null) {
+    const direct: CloudFile[] = [];
+    const folders = new Map<string, { kind: 'folder'; name: string; path: string }>();
+    for (const file of matching) {
+      const relative = file.path.slice(prefix.length);
+      const slash = relative.indexOf('/');
+      if (slash < 0) {
+        direct.push(file);
+        continue;
+      }
+      const name = relative.slice(0, slash);
+      const path = `${prefix}${name}/`;
+      folders.set(path, { kind: 'folder', name, path });
+    }
+    return {
+      prefix,
+      files: direct,
+      folders: [...folders.values()].sort((a, b) => a.path.localeCompare(b.path)),
+      nextMarker: null,
+    };
   }
   return { prefix, files: matching, folders: [], nextMarker: null };
 }
@@ -317,7 +358,7 @@ export function parseLibraryGrant(grant: Grant, asset: LibraryAsset): { connecti
 }
 
 export async function downloadLibraryFile(connection: LibraryConnection, path: string, options: DownloadOptions = {}): Promise<Blob> {
-  const id = decodeURIComponent(path.split('/')[1] ?? '');
+  const id = decodeURIComponent(path.split('/').at(-1) ?? '');
   const asset = assets.get(assetKey(connection, id));
   if (!asset) throw new CloudStorageError('Refresh the library before downloading this file.', { code: 'not-found' });
   const grant = await broker<Grant>(connection, `library/assets/${encodeURIComponent(id)}/download-grant`, 'POST', undefined, options.signal);
@@ -330,6 +371,7 @@ export async function downloadLibraryFile(connection: LibraryConnection, path: s
 }
 
 interface UploadOptions {
+  folderPath?: string;
   signal?: AbortSignal;
   onProgress?: (progress: UploadProgress) => void;
   onRetry?: (retry: UploadRetry) => void;
@@ -344,16 +386,22 @@ export async function uploadLibraryReel(connection: LibraryConnection, blob: Blo
   if (!name.trim() || name.length > 200 || /[\u0000-\u001f\u007f-\u009f]/.test(name)) {
     throw new CloudStorageError('Rename this video using 200 characters or fewer and no control characters, then upload it again.');
   }
+  const folderPath = options.folderPath ? cleanCloudFolderPath(options.folderPath) : '';
+  if (options.folderPath && (!folderPath || folderPath.length > 1024)) {
+    throw new CloudStorageError('Choose a folder path shorter than 1024 characters, then upload this video again.');
+  }
   if (blob.size <= 0 || blob.size > MAX_FILE) throw new CloudStorageError('Choose a non-empty video no larger than 64 GiB.');
   const digest = await hashLibraryBlob(blob, options.signal);
   const result = await broker<{ asset: LibraryAsset; grant: Grant | null }>(connection, 'library/uploads', 'POST', {
     kind: 'video', role: 'reel', name, mimeType, bytes: blob.size, sha256: digest,
+    ...(folderPath ? { folderPath } : {}),
   }, options.signal);
   if (!result || !result.asset || typeof result.asset.assetId !== 'string' || !Number.isInteger(result.asset.assetVersion)
     || result.asset.bytes !== blob.size || result.asset.sha256 !== digest || result.asset.kind !== 'video'
     || result.asset.role !== 'reel' || result.asset.readOnly) {
     throw new CloudStorageError('The library did not reserve the requested Reel. Check the broker version and try again.');
   }
+  assetFolderPath(result.asset);
   if (result.grant) {
     const send = async (grant: Grant) => {
       const target = parseLibraryGrant(grant, result.asset);
@@ -371,10 +419,11 @@ export async function uploadLibraryReel(connection: LibraryConnection, blob: Blo
       || complete.assetVersion !== result.asset.assetVersion || complete.bytes !== blob.size || complete.sha256 !== digest) {
       throw new CloudStorageError('The library has not confirmed this upload. Refresh before trying again.');
     }
+    result.asset = complete;
   } else if (result.asset.state !== 'committed') {
     throw new CloudStorageError('The library returned an unfinished file without an upload grant.');
   }
   throwIfAborted(options.signal);
   options.onProgress?.({ uploaded: blob.size, total: blob.size, block: 1, blocks: 1 });
-  return { blobName: `Reels/${name}`, size: blob.size };
+  return { blobName: ['Reels', assetFolderPath(result.asset) || folderPath, name].filter(Boolean).join('/'), size: blob.size };
 }

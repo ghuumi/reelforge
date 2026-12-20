@@ -101,7 +101,7 @@ export function Home() {
 
   /** Reloads the independent IndexedDB project list and device storage estimate. */
   const refresh = () => {
-    void drainEditorSaveQueue().then(() => Promise.all([listProjects(), listFolders()]))
+    void drainEditorSaveQueue().then(() => Promise.all([listProjects(), listFolders('project')]))
       .then(([nextProjects, nextFolders]) => {
         setProjects(nextProjects);
         setFolders(nextFolders);
@@ -223,7 +223,7 @@ export function Home() {
 
   const addProjectFolder = async () => {
     try {
-      const created = await createLibraryFolder(folders);
+      const created = await createLibraryFolder('project', folders);
       if (!created) return;
       setFolders((current) => [...current.filter((folder) => folder.id !== created.id), created].sort((a, b) => a.name.localeCompare(b.name)));
       setProjectFolder(created.id);
@@ -597,7 +597,7 @@ function ProjectRow({ project: p, all, folders, onChanged }: { project: Project;
     });
     try {
       if (choice === 'move') {
-        const next = await chooseLibraryFolder({ title: `Move "${p.name}"`, currentId: p.folderId, folders });
+        const next = await chooseLibraryFolder({ title: `Move "${p.name}"`, currentId: p.folderId, scope: 'project', folders });
         if (!next) return;
         if (next.folderId === (p.folderId ?? null)) return;
         await flushProjectSaveChecked(p.id);

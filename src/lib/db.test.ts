@@ -126,7 +126,7 @@ describe('native recovery record versions', () => {
 
     const store = await load();
     expect(await store.getProject(project.id)).toEqual(project);
-    expect((await store.db()).version).toBe(3);
+    expect((await store.db()).version).toBe(4);
     expect((await store.db()).objectStoreNames.contains('libraryChanges')).toBe(true);
   });
 
@@ -268,11 +268,85 @@ describe('native recovery record versions', () => {
     expect(await store.getMedia('logo')).toBeDefined();
   });
 
-  it('unfiles and versions projects and clips together with folder deletion', async () => {
+  it('splits legacy shared folders by the asset types that reference them', async () => {
+    const legacy = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('reelforge', 3);
+      request.onupgradeneeded = () => {
+        request.result.createObjectStore('projects', { keyPath: 'id' });
+        request.result.createObjectStore('media');
+        request.result.createObjectStore('thumbs', { keyPath: 'id' });
+        request.result.createObjectStore('peaks', { keyPath: 'id' });
+        request.result.createObjectStore('clips', { keyPath: 'meta.id' });
+        request.result.createObjectStore('folders', { keyPath: 'id' });
+        request.result.createObjectStore('libraryChanges', { keyPath: 'key' });
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const project = newProject('Legacy project');
+    project.folderId = 'shared';
+    const clip: ClipRecord = {
+      meta: {
+        id: 'legacy-clip',
+        name: 'Legacy clip',
+        kind: 'video',
+        mime: 'video/mp4',
+        fileName: 'clip.mp4',
+        size: 4,
+        duration: 1,
+        width: 720,
+        height: 1280,
+        folderId: 'shared',
+        start: 0,
+        end: 1,
+        createdAt: 1,
+      },
+      blob: new Blob(['data']),
+      poster: null,
+    };
+    await new Promise<void>((resolve, reject) => {
+      const tx = legacy.transaction(['projects', 'clips', 'folders'], 'readwrite');
+      tx.objectStore('projects').put(project);
+      tx.objectStore('clips').put(clip);
+      tx.objectStore('folders').put({ id: 'shared', name: 'Shared', createdAt: 1 });
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    legacy.close();
+
     const store = await load();
-    const folder = { id: 'folder', name: 'Cuts', createdAt: 1 };
+    const projectFolders = await store.listFolders('project');
+    const clipFolders = await store.listFolders('video');
+
+    expect(projectFolders).toHaveLength(1);
+    expect(clipFolders).toHaveLength(1);
+    expect(projectFolders[0].id).not.toBe(clipFolders[0].id);
+    expect((await store.getProject(project.id))?.folderId).toBe(projectFolders[0].id);
+    expect((await store.getClip(clip.meta.id))?.meta.folderId).toBe(clipFolders[0].id);
+  });
+
+  it('keeps equal-named folders independent and rejects cross-type assignments', async () => {
+    const store = await load();
+    const projectFolder = { id: 'project-folder', name: 'Launch', createdAt: 1, scope: 'project' as const };
+    const imageFolder = { id: 'image-folder', name: 'Launch', createdAt: 2, scope: 'image' as const };
+    await store.putFolder(projectFolder);
+    await store.putFolder(imageFolder);
+
+    expect(await store.listFolders('project')).toEqual([projectFolder]);
+    expect(await store.listFolders('image')).toEqual([imageFolder]);
+
+    const project = newProject('Invalid project');
+    project.folderId = imageFolder.id;
+    await expect(store.saveProject(project)).rejects.toThrow(/does not belong to the project asset type/i);
+    expect(await store.getProject(project.id)).toBeUndefined();
+  });
+
+  it('deletes and unfills only folders owned by the same asset type', async () => {
+    const store = await load();
+    const projectFolder = { id: 'project-folder', name: 'Cuts', createdAt: 1, scope: 'project' as const };
+    const clipFolder = { id: 'clip-folder', name: 'Cuts', createdAt: 2, scope: 'video' as const };
     const project = newProject('Filed project');
-    project.folderId = folder.id;
+    project.folderId = projectFolder.id;
     const clip: ClipRecord = {
       meta: {
         id: 'clip',
@@ -284,7 +358,7 @@ describe('native recovery record versions', () => {
         duration: 1,
         width: 720,
         height: 1280,
-        folderId: folder.id,
+        folderId: clipFolder.id,
         start: 0,
         end: 1,
         createdAt: 1,
@@ -292,21 +366,26 @@ describe('native recovery record versions', () => {
       blob: new Blob(['data']),
       poster: null,
     };
-    await store.putFolder(folder);
+    await store.putFolder(projectFolder);
+    await store.putFolder(clipFolder);
     await store.saveProject(project);
     await store.putClip(clip);
-    await store.deleteFolder(folder.id);
+    await store.deleteFolder(projectFolder.id);
 
     const records = await store.listLocalLibraryRecords();
-    const folderRecord = records.find((record) => record.kind === 'folder')!;
+    const folderRecord = records.find((record) => record.kind === 'folder' && record.id === projectFolder.id)!;
     const projectRecord = records.find((record) => record.kind === 'project')!;
     const clipRecord = records.find((record) => record.kind === 'clip')!;
     expect(folderRecord.deleted).toBe(true);
     expect(projectRecord.deleted).toBe(false);
     expect(clipRecord.deleted).toBe(false);
     expect((await store.getProject(project.id))?.folderId).toBeNull();
-    expect((await store.getClip('clip'))?.meta.folderId).toBeNull();
+    expect((await store.getClip('clip'))?.meta.folderId).toBe(clipFolder.id);
     expect(projectRecord.version.clock).toBeGreaterThan(folderRecord.version.clock);
-    expect(clipRecord.version.clock).toBeGreaterThan(folderRecord.version.clock);
+
+    await store.deleteFolder(clipFolder.id);
+    expect((await store.getClip('clip'))?.meta.folderId).toBeNull();
+    expect(await store.listFolders('project')).toEqual([]);
+    expect(await store.listFolders('video')).toEqual([]);
   });
 });

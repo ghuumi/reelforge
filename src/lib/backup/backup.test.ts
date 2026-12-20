@@ -495,7 +495,7 @@ describe('restoring a backup', () => {
     });
     expect(dst.projects.get('p1')).toEqual(src.projects.get('p1'));
     expect(dst.projects.get('p2')).toEqual(src.projects.get('p2'));
-    expect(dst.folders.get('f1')).toEqual(src.folders.get('f1'));
+    expect(dst.folders.get('f1')).toEqual({ ...src.folders.get('f1'), scope: 'video' });
     expect(dst.settings.get('rf-theme')).toBe('light');
     expect(dst.settings.get('rf-export')).toBe('{"quality":"high"}');
 
@@ -850,7 +850,7 @@ describe('opening a file that is not a usable backup', () => {
     expect(dst.projects.get('future-project')).toEqual(futureProject);
     expect(dst.media.get('future-media')?.asset).toEqual(futureAsset);
     expect(dst.clips.get('future-clip')?.meta).toEqual(futureClip);
-    expect(dst.folders.get('future-folder')).toEqual(futureFolder);
+    expect(dst.folders.get('future-folder')).toEqual({ ...futureFolder, scope: 'video' });
     expect(dst.settings.get('rf-theme')).toBe('dark');
     expect(dst.settings.has(AUTO_BACKUP_SETTINGS_KEY)).toBe(false);
     expect(dst.settings.has('rf-future-setting')).toBe(false);

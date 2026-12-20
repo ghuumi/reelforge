@@ -1,8 +1,8 @@
 /**
- * Shared folder selection and management for projects and every local library asset type.
+ * Scoped folder selection and management for projects and each local library asset type.
  */
 import { EllipsisVertical, FolderInput, FolderPlus, Pencil, Trash, X } from 'lucide-react';
-import type { ClipFolder } from '../../types';
+import type { ClipFolder, FolderScope } from '../../types';
 import { uniqueName } from '../../lib/editor/clip';
 import { deleteFolder, listFolders, putFolder } from '../../lib/db';
 import { uid } from '../../lib/shared/util';
@@ -15,16 +15,18 @@ export interface FolderChoice {
 }
 
 /** Creates a uniquely named folder and persists it before returning the new record. */
-export async function createLibraryFolder(folders: ClipFolder[]): Promise<ClipFolder | null> {
+export async function createLibraryFolder(scope: FolderScope, folders: ClipFolder[]): Promise<ClipFolder | null> {
+  const available = folders.filter((folder) => folder.scope === scope);
   const name = (await promptDialog({ title: 'New folder', placeholder: 'Folder name', confirm: 'Create' }))?.trim();
   if (!name) return null;
   const folder: ClipFolder = {
     id: uid('f_'),
     name: uniqueName(
       name,
-      folders.map((item) => item.name),
+      available.map((item) => item.name),
     ),
     createdAt: Date.now(),
+    scope,
   };
   await putFolder(folder);
   return folder;
@@ -34,13 +36,15 @@ export async function createLibraryFolder(folders: ClipFolder[]): Promise<ClipFo
 export async function chooseLibraryFolder({
   title,
   currentId,
+  scope,
   folders,
 }: {
   title: string;
   currentId: string | null | undefined;
+  scope: FolderScope;
   folders?: ClipFolder[];
 }): Promise<FolderChoice | null> {
-  const available = folders ?? (await listFolders());
+  const available = (folders ?? (await listFolders(scope))).filter((folder) => folder.scope === scope);
   const choice = await menuDialog({
     title,
     items: [
@@ -57,12 +61,12 @@ export async function chooseLibraryFolder({
   if (!choice) return null;
   if (choice === '__none') return { folderId: null, folders: available };
   if (choice !== '__new') return { folderId: available.some((folder) => folder.id === choice) ? choice : null, folders: available };
-  const created = await createLibraryFolder(available);
+  const created = await createLibraryFolder(scope, available);
   if (!created) return null;
   return { folderId: created.id, folders: [...available, created].sort((a, b) => a.name.localeCompare(b.name)) };
 }
 
-/** Renames or deletes one shared folder, leaving its contents unfiled on deletion. */
+/** Renames or deletes one asset-scoped folder, leaving its contents unfiled on deletion. */
 export async function manageLibraryFolder(folder: ClipFolder): Promise<'renamed' | 'deleted' | null> {
   const choice = await menuDialog({
     title: folder.name,
@@ -74,14 +78,15 @@ export async function manageLibraryFolder(folder: ClipFolder): Promise<'renamed'
   if (choice === 'rename') {
     const name = (await promptDialog({ title: 'Rename folder', value: folder.name, confirm: 'Rename' }))?.trim();
     if (!name || name === folder.name) return null;
-    await putFolder({ ...folder, name });
+    const peers = (await listFolders(folder.scope)).filter((item) => item.id !== folder.id);
+    await putFolder({ ...folder, name: uniqueName(name, peers.map((item) => item.name)) });
     toast('Folder renamed', 'success');
     return 'renamed';
   }
   if (choice === 'delete') {
     const ok = await confirmDialog({
       title: 'Delete folder?',
-      message: `The projects and assets in "${folder.name}" stay in your library, without a folder.`,
+      message: `The items in "${folder.name}" stay in your library, without a folder.`,
       confirm: 'Delete',
       danger: true,
     });

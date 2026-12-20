@@ -330,6 +330,8 @@ export function isTimedMedia(item: Item): item is VideoItem | AudioItem {
 }
 
 export type LibraryAssetKind = 'video' | 'audio' | 'gif' | 'image';
+/** The one library view in which a folder can appear. */
+export type FolderScope = 'project' | LibraryAssetKind;
 
 /** A reusable asset saved to the local library (the file itself is stored next to it). */
 export interface ClipMeta {
@@ -364,4 +366,6 @@ export interface ClipFolder {
   id: string;
   name: string;
   createdAt: number;
+  /** Missing only on folders written before folders were scoped by asset type. */
+  scope?: FolderScope;
 }

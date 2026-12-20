@@ -584,12 +584,23 @@ function cleanFileName(name: string): string {
   return Array.from(clean || 'file').slice(0, 180).join('');
 }
 
+/** Sanitizes a slash-separated cloud directory without flattening its hierarchy. */
+export function cleanCloudFolderPath(path: string): string {
+  return path
+    .replace(/\\/g, '/')
+    .split('/')
+    .map((part) => part.trim())
+    .filter((part) => part !== '' && part !== '.' && part !== '..')
+    .map((part) => cleanFileName(part))
+    .join('/');
+}
+
 /** Creates a collision-resistant, human-readable object name under the fixed Reelly? prefix. */
 export function cloudBlobName(name: string, now = new Date(), folder = 'uploads'): string {
   const day = now.toISOString().slice(0, 10);
   const stamp = now.toISOString().replace(/[-:.TZ]/g, '').slice(0, 14);
   const random = Math.random().toString(36).slice(2, 8);
-  return `reelforge/${cleanFileName(folder)}/${day}/${stamp}-${random}-${cleanFileName(name)}`;
+  return `reelforge/${cleanCloudFolderPath(folder) || 'uploads'}/${day}/${stamp}-${random}-${cleanFileName(name)}`;
 }
 
 /** Builds an Azure blob URL while preserving the SAS query string. */

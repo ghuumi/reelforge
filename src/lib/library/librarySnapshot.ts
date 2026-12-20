@@ -3,6 +3,7 @@ import { isAsset, isClipMeta, isFolder, isProject, normalizeProjectMakeup, SETTI
 import { portableSetting } from '../cloud/authentication/connectionSettings';
 import { bytesToHex } from '../shared/bytes';
 import { NATIVE_LIBRARY_ALIAS_CHUNK_PREFIX, NATIVE_LIBRARY_CHUNK_PREFIX, NATIVE_LIBRARY_LEGACY_CHUNK_PREFIX } from '../platform/nativePaths';
+import { normalizeFolderScopes } from './folderScopes';
 
 export const LIBRARY_SNAPSHOT_VERSION = 2;
 export const LIBRARY_MANIFEST_MAX_BYTES = 32 * 1024 * 1024;
@@ -214,6 +215,52 @@ export async function parseForeignLibraryManifest(text: string): Promise<{ manif
   return readLibraryManifest(text, true);
 }
 
+function normalizeSnapshotFolders(records: LibrarySnapshotRecord[]): LibrarySnapshotRecord[] {
+  const folderRecords = records.filter(
+    (record): record is Extract<LibrarySnapshotRecord, { kind: 'folder'; deleted: false }> =>
+      record.kind === 'folder' && !record.deleted,
+  );
+  const projectRecords = records.filter(
+    (record): record is Extract<LibrarySnapshotRecord, { kind: 'project'; deleted: false }> =>
+      record.kind === 'project' && !record.deleted,
+  );
+  const clipRecords = records.filter(
+    (record): record is Extract<LibrarySnapshotRecord, { kind: 'clip'; deleted: false }> =>
+      record.kind === 'clip' && !record.deleted,
+  );
+  const normalized = normalizeFolderScopes(
+    folderRecords.map((record) => record.value),
+    projectRecords.map((record) => record.value),
+    clipRecords.map((record) => record.value),
+  );
+  const projects = new Map(normalized.projects.map((project) => [project.id, project]));
+  const clips = new Map(normalized.clips.map((clip) => [clip.id, clip]));
+  const copies = new Map<string, ClipFolder[]>();
+  for (const folder of normalized.folders) {
+    const sourceId = normalized.sourceFolderIds.get(folder.id) ?? folder.id;
+    copies.set(sourceId, [...(copies.get(sourceId) ?? []), folder]);
+  }
+
+  return records.flatMap((record): LibrarySnapshotRecord[] => {
+    if (record.kind === 'folder' && !record.deleted) {
+      return (copies.get(record.id) ?? []).map((folder) => ({
+        ...record,
+        id: folder.id,
+        value: folder,
+      }));
+    }
+    if (record.kind === 'project' && !record.deleted) {
+      const project = projects.get(record.id);
+      return project ? [{ ...record, value: project }] : [record];
+    }
+    if (record.kind === 'clip' && !record.deleted) {
+      const clip = clips.get(record.id);
+      return clip ? [{ ...record, value: clip }] : [record];
+    }
+    return [record];
+  });
+}
+
 async function readLibraryManifest(text: string, foreign: boolean): Promise<{ manifest: LibrarySnapshotManifest; invalid: string[] }> {
   if (new TextEncoder().encode(text).byteLength > LIBRARY_MANIFEST_MAX_BYTES) throw new Error('The recovery manifest is too large.');
   let raw: unknown;
@@ -269,9 +316,9 @@ async function readLibraryManifest(text: string, foreign: boolean): Promise<{ ma
       createdAt: raw.createdAt,
       build: raw.build,
       recordsHash: raw.recordsHash,
-      records: records.map((record) => record.kind === 'project' && !record.deleted
+      records: normalizeSnapshotFolders(records.map((record) => record.kind === 'project' && !record.deleted
         ? { ...record, value: normalizeProjectMakeup(record.value) }
-        : record),
+        : record)),
       settings,
     },
     invalid,

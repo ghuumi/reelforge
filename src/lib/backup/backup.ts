@@ -35,6 +35,7 @@ import { isBackgroundRemoval } from '../effects/background';
 import { projectMediaIds, type ClipRecord } from '../db';
 import { isMakeup, MAKEUP_PRESETS_KEY, normalizeMakeup } from '../magicMirror/magicMirror';
 import { CLOUD_BROWSE_SOURCE_KEY, LIBRARY_SETTINGS_KEY, MICROSOFT_SETTINGS_KEY, portableSetting } from '../cloud/authentication/connectionSettings';
+import { isFolderScope, normalizeFolderScopes } from '../library/folderScopes';
 
 /** File suffix recognized as Reelly?'s portable backup container. */
 export const BACKUP_EXTENSION = '.rfbackup';
@@ -157,7 +158,7 @@ export interface BackupStore {
   getProject(id: string): Promise<Project | undefined>;
   /** Writes or replaces a complete project document. */
   saveProject(p: Project): Promise<void>;
-  /** Lists clip-library folders. */
+  /** Lists all asset-scoped folders. */
   listFolders(): Promise<ClipFolder[]>;
   /** Writes or replaces a folder. */
   putFolder(f: ClipFolder): Promise<void>;
@@ -495,7 +496,11 @@ const optStr = (v: unknown) => v === undefined || isStr(v);
 
 /** Validates the fields needed to restore a folder without trusting arbitrary index objects. */
 export function isFolder(v: unknown): v is ClipFolder {
-  return isObj(v) && isId(v.id) && isStr(v.name) && isNum(v.createdAt);
+  return isObj(v)
+    && isId(v.id)
+    && isStr(v.name)
+    && isNum(v.createdAt)
+    && (v.scope === undefined || isFolderScope(v.scope));
 }
 
 /** Validates every required media-metadata field before it can enter IndexedDB. */
@@ -856,15 +861,24 @@ export async function restoreBackup(opened: OpenedBackup, store: BackupStore, op
 
   check();
   onProgress?.(0, 'Checking what’s already here…');
-  const folderIds = new Set((await store.listFolders()).map((f) => f.id));
+  const existingFolders = await store.listFolders();
+  const normalized = normalizeFolderScopes(
+    index.folders,
+    index.projects,
+    index.clips.map((entry) => entry.meta),
+    existingFolders,
+  );
+  const metas = new Map(normalized.clips.map((meta) => [meta.id, meta]));
+  const clips = index.clips.map((entry) => ({ ...entry, meta: metas.get(entry.meta.id) ?? entry.meta }));
+  const folderIds = new Set(existingFolders.map((folder) => folder.id));
   const clipIds = new Set(await store.clipIds());
   const newMedia: BackupIndex['media'] = [];
   for (const m of index.media) {
     if (await store.hasMedia(m.asset.id)) summary.media.kept++;
     else newMedia.push(m);
   }
-  const newClips = index.clips.filter((c) => !clipIds.has(c.meta.id));
-  summary.clips.kept = index.clips.length - newClips.length;
+  const newClips = clips.filter((c) => !clipIds.has(c.meta.id));
+  summary.clips.kept = clips.length - newClips.length;
   // Reading the file front to back is the fastest way through it.
   newMedia.sort((a, b) => a.file.offset - b.file.offset);
   newClips.sort((a, b) => a.file.offset - b.file.offset);
@@ -889,7 +903,7 @@ export async function restoreBackup(opened: OpenedBackup, store: BackupStore, op
 
   // Folders, then files, then the projects that use them: stopping at any point leaves nothing
   // pointing at a file that isn't there.
-  for (const f of index.folders) {
+  for (const f of normalized.folders) {
     if (folderIds.has(f.id)) continue;
     await store.putFolder(f);
     folderIds.add(f.id);
@@ -928,7 +942,7 @@ export async function restoreBackup(opened: OpenedBackup, store: BackupStore, op
     return true;
   };
   onProgress?.(0.99, 'Restoring projects…');
-  for (const p of index.projects) {
+  for (const p of normalized.projects) {
     check();
     const migrated = normalizeProjectMakeup(p);
     const restored = p.folderId && !folderIds.has(p.folderId) ? { ...migrated, folderId: null } : migrated;

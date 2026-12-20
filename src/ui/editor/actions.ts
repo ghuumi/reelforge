@@ -116,7 +116,7 @@ export async function startProject(files: File[], opts: StartProjectOptions = {}
   const taken = (await listProjects().catch(() => [])).map((p) => p.name);
   let folder;
   try {
-    folder = await chooseLibraryFolder({ title: 'Add project to folder', currentId: null });
+    folder = await chooseLibraryFolder({ title: 'Add project to folder', currentId: null, scope: 'project' });
   } catch (error) {
     console.error('Could not choose a project folder', error);
     toast('Could not read folders. Please try again.', 'error');
@@ -888,7 +888,7 @@ export async function saveSelectedAsClip() {
     // First await, straight from the tap, so the iOS keyboard can open.
     const answer = await promptDialog({ title: 'Save clip', value: safeFileName(suggestion, 'Clip'), placeholder: 'Clip name', confirm: 'Save' });
     if (answer === null) return;
-    const folder = await chooseLibraryFolder({ title: 'Add saved asset to folder', currentId: null });
+    const folder = await chooseLibraryFolder({ title: 'Add saved asset to folder', currentId: null, scope: item.type });
     if (!folder) return;
     const blob = await getBlob(item.mediaId);
     if (!blob) {

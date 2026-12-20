@@ -190,7 +190,10 @@ The existing broker must include the companion StreamStudio Reels changes.
 Reelly? sends `X-StreamStudio-Library-Capabilities: reels`, lists
 `GET library/assets`, starts `POST library/uploads` with kind `video` and role
 `reel`, uploads bounded Azure blocks through the returned per-object SAS, then
-calls `POST library/assets/{id}/complete`. Grants are restricted to HTTPS
+calls `POST library/assets/{id}/complete`. Compatible brokers also retain the
+optional `folderPath` sent with an exported project's group and return it on the
+asset. Reelly? exposes those paths as nested virtual folders below `Reels`
+without changing older flat listings. Grants are restricted to HTTPS
 public-cloud Azure Blob hosts and the expected asset/version. Broker Bearer
 tokens never go to Blob Storage; authenticated broker requests do not follow
 redirects. Incremental SHA-256 avoids loading a whole large video into the

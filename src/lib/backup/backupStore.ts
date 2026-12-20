@@ -71,7 +71,7 @@ export const appStore: BackupStore = {
   getProject,
   /** Writes a complete project document under its stable ID. */
   saveProject,
-  /** Reads all clip folders in display order. */
+  /** Reads all asset-scoped folders in display order. */
   listFolders,
   /** Inserts or replaces a folder document. */
   putFolder,
