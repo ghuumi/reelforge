@@ -225,6 +225,20 @@ jobs:
             az storage blob upload --auth-mode login --account-name "$AZURE_STORAGE_ACCOUNT" --container-name "$CONTAINER" \
               --name "$2" --file "$1" --content-type "$3" --overwrite --only-show-errors --output none
           }
+          # The version code is the run number, which restarts at 1 if this workflow file is renamed or recreated.
+          # Android refuses a lower version code as a downgrade, so never replace a newer build's latest alias. The
+          # uploader's role may not allow reads; then this check is skipped with a warning rather than stopping uploads.
+          previous=""
+          if az storage blob download --auth-mode login --account-name "$AZURE_STORAGE_ACCOUNT" --container-name "$CONTAINER" \
+            --name "$details" --file "$RUNNER_TEMP/previous-details.json" --overwrite --only-show-errors --output none 2>"$RUNNER_TEMP/previous-details.err"; then
+            previous="$(jq -r '.versionCode // empty' "$RUNNER_TEMP/previous-details.json" 2>/dev/null || true)"
+          elif ! grep -q 'BlobNotFound' "$RUNNER_TEMP/previous-details.err"; then
+            echo "::warning::Couldn't read the uploaded build's details, so this upload wasn't checked for a version code downgrade."
+          fi
+          if [[ "$previous" =~ ^[0-9]+$ ]] && [ "$BUILD_NUMBER" -lt "$previous" ]; then
+            echo "::error::This build's version code ($BUILD_NUMBER) is lower than the uploaded build $previous, so Android would refuse it as a downgrade. The run number restarted (was this workflow renamed?). Add an offset to VERSION_CODE in this workflow so it is at least $previous before uploading."
+            exit 1
+          fi
           upload "$apk" "$versioned_apk" application/vnd.android.package-archive
           upload "$apk" "$apk" application/vnd.android.package-archive
           upload "$details" "$versioned_details" application/json

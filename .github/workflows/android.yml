@@ -279,6 +279,7 @@ jobs:
             echo "- Signing key: \`$SIGNING_SOURCE\`"
             echo "- Certificate SHA-256: \`$cert\`"
             echo "- Version code: \`${{ github.run_number }}\`"
+            echo "- APK SHA-256: \`$(sha256sum ReelForge.apk | cut -d ' ' -f 1)\`"
           } >> "$GITHUB_STEP_SUMMARY"
           if [ "$SIGNING_SOURCE" = secrets ] && [ "$cert" != "$EXPECTED_CERT_SHA256" ]; then
             echo "::error::The signing secrets give certificate $cert, but installed copies of Reelly? were signed with $EXPECTED_CERT_SHA256, so this build couldn't update them. Fix the secrets, or if you are deliberately moving to a new key, update EXPECTED_CERT_SHA256 in .github/workflows/android.yml."
@@ -295,6 +296,8 @@ jobs:
         if: ${{ github.ref == 'refs/heads/main' }}
         env:
           GH_TOKEN: ${{ github.token }}
+          BUILD_NUMBER: ${{ github.run_number }}
+          CERT_SHA256: ${{ steps.signature.outputs.cert }}
         run: |
           set -euo pipefail
           # GitHub counts downloads per release, and this release is replaced on every push, so the new
@@ -303,10 +306,22 @@ jobs:
           marker=""
           if gh api "repos/$GITHUB_REPOSITORY/releases/tags/android-latest" > "$RUNNER_TEMP/previous-release.json"; then
             marker="$(node scripts/download-stats.mjs bank "$RUNNER_TEMP/previous-release.json" || true)"
+            # The version code is the run number, which restarts at 1 if this workflow file is renamed or recreated.
+            # Android refuses a lower version code as a downgrade, so never replace a newer release with one.
+            previous="$(jq -r '.name // ""' "$RUNNER_TEMP/previous-release.json" 2>/dev/null | sed -n 's/.*(build \([0-9][0-9]*\)).*/\1/p' || true)"
+            if [ -n "$previous" ] && [ "$BUILD_NUMBER" -lt "$previous" ]; then
+              echo "::error::This build's version code ($BUILD_NUMBER) is lower than the published build $previous, so Android would refuse it as a downgrade. The run number restarted (was this workflow renamed?). Add an offset to VERSION_CODE in this workflow so it is at least $previous before publishing."
+              exit 1
+            fi
           fi
           grep -Eqx '<!-- rf-banked-downloads:[0-9]+ -->' <<< "$marker" || marker=""
+          sha256="$(sha256sum ReelForge.apk | cut -d ' ' -f 1)"
           {
             echo "Open this page on your Android phone and tap **ReelForge.apk** to download it, then open the file to install. Android asks you to allow installing apps from your browser the first time. Built from ${{ github.sha }}."
+            echo
+            echo "- Version code: \`$BUILD_NUMBER\`"
+            echo "- APK SHA-256: \`$sha256\`"
+            echo "- Signing certificate SHA-256: \`$CERT_SHA256\`"
             if [ -n "$marker" ]; then
               echo
               echo "$marker"

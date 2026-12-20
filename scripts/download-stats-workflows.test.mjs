@@ -37,6 +37,34 @@ describe('download count carried across releases', () => {
   });
 });
 
+// The version code is the run number, which restarts if a workflow is renamed; Android refuses a lower one.
+describe('APK version code and checksum', () => {
+  const workflow = read('.github/workflows/android.yml');
+  const publish = workflow.slice(workflow.indexOf('- name: Publish the "Latest Android app" release'));
+  const experimental = read('.github/workflows/experimental.yml');
+
+  it('refuses to replace a newer Stable release before deleting it', () => {
+    const guard = publish.indexOf('"$BUILD_NUMBER" -lt "$previous"');
+    expect(guard).toBeGreaterThan(-1);
+    expect(guard).toBeLessThan(publish.indexOf('gh release delete'));
+    // Must match the title the release is created with.
+    expect(publish).toContain('s/.*(build \\([0-9][0-9]*\\)).*/\\1/p');
+    expect(publish).toContain('--title "Latest Android app (build ${{ github.run_number }})"');
+  });
+
+  it('publishes the APK and certificate fingerprints in the Stable release notes', () => {
+    const notes = publish.slice(0, publish.indexOf('release-notes.md"\n'));
+    expect(notes).toContain('APK SHA-256');
+    expect(notes).toContain('Signing certificate SHA-256');
+  });
+
+  it('refuses to replace a newer Experimental upload before uploading', () => {
+    const guard = experimental.indexOf('"$BUILD_NUMBER" -lt "$previous"');
+    expect(guard).toBeGreaterThan(-1);
+    expect(guard).toBeLessThan(experimental.indexOf('upload "$apk" "$versioned_apk"'));
+  });
+});
+
 describe('daily download count workflow', () => {
   const workflow = read('.github/workflows/download-stats.yml');
 
