@@ -298,6 +298,23 @@ Experimental build to update the Experimental install already on the phone.
 `github-pages` environment. Build and deploy are separate jobs so the deployment
 environment receives only a validated package.
 
+## Private release dispatch
+
+`.github/workflows/trigger-private-release.yml` makes one API request after each
+non-deleted push to `main`, including a direct commit or a pull request merge. It
+sends the `reelforge-main` event to `ghuumi/reelforge-private` and puts the exact
+pushed commit SHA in `client_payload.reelforge_ref`. Pull requests and other
+branches do not trigger the sender.
+
+Create an Actions repository secret named `REELFORGE_PRIVATE_DISPATCH_TOKEN` in
+`ghuumi/reelforge`. Use a fine-grained personal access token whose repository
+access is limited to `ghuumi/reelforge-private` and whose only repository
+permission is `Contents: Read and write`; no organization permissions are needed.
+That permission is required by GitHub's repository dispatch endpoint. A classic
+personal access token would require the broader `repo` scope, so it is not the
+recommended setup. The workflow's own `GITHUB_TOKEN` cannot dispatch into the
+private repository, and the credential must never be committed to the repository.
+
 ## Download statistics
 
 `scripts/download-stats.mjs` is a dependency-free command-line module used by
