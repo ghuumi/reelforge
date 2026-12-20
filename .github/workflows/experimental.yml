@@ -23,6 +23,9 @@ env:
   # The original Experimental package id. Keep it stable so Android treats each build as an in-place update.
   EXPECTED_PACKAGE: io.github.monicariverawork.reelforge.experimental
   CONTAINER: reelforge-experimental
+  # Each build's Android version code is the run number plus this offset. Run numbers restart at 1 if this
+  # workflow file is renamed or recreated; raise the offset then so new builds stay above the uploaded one.
+  VERSION_CODE_OFFSET: 0
 
 jobs:
   apk:
@@ -152,11 +155,13 @@ jobs:
       - name: Build the APK
         if: steps.settings.outputs.build == 'true'
         working-directory: android
-        env:
-          VERSION_CODE: ${{ github.run_number }}
-          VERSION_NAME: 1.${{ github.run_number }}
         run: |
-          ./gradlew assembleExperimental --no-daemon
+          set -euo pipefail
+          [[ "$VERSION_CODE_OFFSET" =~ ^(0|[1-9][0-9]*)$ ]] || { echo "::error::VERSION_CODE_OFFSET must be a whole number, not '$VERSION_CODE_OFFSET'."; exit 1; }
+          # The one version code this build uses everywhere: the APK and the uploaded details.
+          code=$((GITHUB_RUN_NUMBER + VERSION_CODE_OFFSET))
+          echo "APP_VERSION_CODE=$code" >> "$GITHUB_ENV"
+          VERSION_CODE="$code" VERSION_NAME="1.$code" ./gradlew assembleExperimental --no-daemon
           cp app/build/outputs/apk/experimental/app-experimental.apk ../ReelForge-Experimental.apk
 
       # Reads the package and certificate back out of the finished APK, so what's checked is what gets installed.
@@ -196,20 +201,20 @@ jobs:
           AZURE_STORAGE_ACCOUNT: ${{ secrets.AZURE_STORAGE_ACCOUNT }}
           CERT_SHA256: ${{ steps.apk.outputs.cert }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          BUILD_NUMBER: ${{ github.run_number }}
         run: |
           set -euo pipefail
           [ -n "${PRIVATE_SHA:-}" ] || { echo "::error::The private commit wasn't recorded, so the details couldn't say which private code is in the APK."; exit 1; }
+          [[ "${APP_VERSION_CODE:-}" =~ ^[0-9]+$ ]] || { echo "::error::The build didn't record its version code, so the details couldn't describe the APK."; exit 1; }
           apk=ReelForge-Experimental.apk
           details=ReelForge-Experimental.json
-          version_name="1.$BUILD_NUMBER-experimental"
+          version_name="1.$APP_VERSION_CODE-experimental"
           versioned_apk="ReelForge-Experimental-$version_name.apk"
           versioned_details="ReelForge-Experimental-$version_name.json"
           size="$(stat -c %s "$apk")"
           sha256="$(sha256sum "$apk" | cut -d ' ' -f 1)"
           jq -n \
             --arg packageName "$EXPECTED_PACKAGE" \
-            --argjson versionCode "$BUILD_NUMBER" \
+            --argjson versionCode "$APP_VERSION_CODE" \
             --arg versionName "$version_name" \
             --arg fileName "$versioned_apk" \
             --arg commit "$GITHUB_SHA" \
@@ -225,8 +230,8 @@ jobs:
             az storage blob upload --auth-mode login --account-name "$AZURE_STORAGE_ACCOUNT" --container-name "$CONTAINER" \
               --name "$2" --file "$1" --content-type "$3" --overwrite --only-show-errors --output none
           }
-          # The version code is the run number, which restarts at 1 if this workflow file is renamed or recreated.
-          # Android refuses a lower version code as a downgrade, so never replace a newer build's latest alias. The
+          # Run numbers restart at 1 if this workflow file is renamed or recreated, and Android refuses a lower version
+          # code as a downgrade, so never replace a newer build's latest alias. The
           # uploader's role may not allow reads; then this check is skipped with a warning rather than stopping uploads.
           previous=""
           if az storage blob download --auth-mode login --account-name "$AZURE_STORAGE_ACCOUNT" --container-name "$CONTAINER" \
@@ -235,8 +240,8 @@ jobs:
           elif ! grep -q 'BlobNotFound' "$RUNNER_TEMP/previous-details.err"; then
             echo "::warning::Couldn't read the uploaded build's details, so this upload wasn't checked for a version code downgrade."
           fi
-          if [[ "$previous" =~ ^[0-9]+$ ]] && [ "$BUILD_NUMBER" -lt "$previous" ]; then
-            echo "::error::This build's version code ($BUILD_NUMBER) is lower than the uploaded build $previous, so Android would refuse it as a downgrade. The run number restarted (was this workflow renamed?). Add an offset to VERSION_CODE in this workflow so it is at least $previous before uploading."
+          if [[ "$previous" =~ ^[0-9]+$ ]] && [ "$APP_VERSION_CODE" -lt "$previous" ]; then
+            echo "::error::This build's version code ($APP_VERSION_CODE) is lower than the uploaded build $previous, so Android would refuse it as a downgrade. The run number restarted (was this workflow renamed?). Raise VERSION_CODE_OFFSET in this workflow so the version code is at least $previous before uploading."
             exit 1
           fi
           upload "$apk" "$versioned_apk" application/vnd.android.package-archive

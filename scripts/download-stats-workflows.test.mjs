@@ -37,19 +37,39 @@ describe('download count carried across releases', () => {
   });
 });
 
-// The version code is the run number, which restarts if a workflow is renamed; Android refuses a lower one.
+// The version code is the run number plus an offset; run numbers restart if a workflow is renamed, and Android refuses a lower code.
 describe('APK version code and checksum', () => {
   const workflow = read('.github/workflows/android.yml');
   const publish = workflow.slice(workflow.indexOf('- name: Publish the "Latest Android app" release'));
   const experimental = read('.github/workflows/experimental.yml');
 
   it('refuses to replace a newer Stable release before deleting it', () => {
-    const guard = publish.indexOf('"$BUILD_NUMBER" -lt "$previous"');
+    const guard = publish.indexOf('"$APP_VERSION_CODE" -lt "$previous"');
     expect(guard).toBeGreaterThan(-1);
     expect(guard).toBeLessThan(publish.indexOf('gh release delete'));
     // Must match the title the release is created with.
     expect(publish).toContain('s/.*(build \\([0-9][0-9]*\\)).*/\\1/p');
-    expect(publish).toContain('--title "Latest Android app (build ${{ github.run_number }})"');
+    expect(publish).toContain('--title "Latest Android app (build $APP_VERSION_CODE)"');
+  });
+
+  it('stops publishing when the current release cannot be read, unless it does not exist', () => {
+    const readFailure = publish.match(/elif ! grep -q '([^']+)' "\$RUNNER_TEMP\/previous-release\.err"; then\n([\s\S]*?)\n\s*fi\n/);
+    expect(readFailure?.[1]).toBe('HTTP 404');
+    expect(readFailure?.[2]).toContain('exit 1');
+    expect(publish.indexOf(readFailure[0])).toBeLessThan(publish.indexOf('gh release delete'));
+  });
+
+  it('uses the offset version code everywhere instead of the raw run number', () => {
+    for (const yaml of [workflow, experimental]) {
+      expect(section(yaml, 'env')).toMatch(/^\s+VERSION_CODE_OFFSET: \d+$/m);
+      expect(yaml).toContain('$((GITHUB_RUN_NUMBER + VERSION_CODE_OFFSET))');
+    }
+    const apkJob = workflow.slice(workflow.indexOf('\n  apk:\n'));
+    expect(apkJob).not.toContain('github.run_number');
+    expect(apkJob).toContain('VERSION_CODE: ${{ env.APP_VERSION_CODE }}');
+    expect(apkJob).toContain('VERSION_CODE: ${{ needs.apk.outputs.version_code }}');
+    expect(experimental).not.toContain('github.run_number');
+    expect(experimental).toContain('--argjson versionCode "$APP_VERSION_CODE"');
   });
 
   it('publishes the APK and certificate fingerprints in the Stable release notes', () => {
@@ -59,7 +79,7 @@ describe('APK version code and checksum', () => {
   });
 
   it('refuses to replace a newer Experimental upload before uploading', () => {
-    const guard = experimental.indexOf('"$BUILD_NUMBER" -lt "$previous"');
+    const guard = experimental.indexOf('"$APP_VERSION_CODE" -lt "$previous"');
     expect(guard).toBeGreaterThan(-1);
     expect(guard).toBeLessThan(experimental.indexOf('upload "$apk" "$versioned_apk"'));
   });

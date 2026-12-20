@@ -20,6 +20,9 @@ env:
   # build signed with any other key can't update the phones that already have Reelly?, and uninstalling
   # first deletes their projects. Change this only when you deliberately move to a new key.
   EXPECTED_CERT_SHA256: 7671c92462d13c9c7725ddbef4d21e3cb7e50d519c0c645d49fccf4f036c65cc
+  # Each build's Android version code is the run number plus this offset. Run numbers restart at 1 if this
+  # workflow file is renamed or recreated; raise the offset then so new builds stay above the published one.
+  VERSION_CODE_OFFSET: 0
 
 jobs:
   upgrade-e2e:
@@ -173,7 +176,17 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       cert: ${{ steps.signature.outputs.cert }}
+      version_code: ${{ steps.version.outputs.code }}
     steps:
+      # The one version code this build uses everywhere: the APK, the release, its notes and the storage details.
+      - name: Version code
+        id: version
+        run: |
+          set -euo pipefail
+          [[ "$VERSION_CODE_OFFSET" =~ ^(0|[1-9][0-9]*)$ ]] || { echo "::error::VERSION_CODE_OFFSET must be a whole number, not '$VERSION_CODE_OFFSET'."; exit 1; }
+          code=$((GITHUB_RUN_NUMBER + VERSION_CODE_OFFSET))
+          echo "APP_VERSION_CODE=$code" >> "$GITHUB_ENV"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
@@ -241,8 +254,8 @@ jobs:
       - name: Build APK
         working-directory: android
         env:
-          VERSION_CODE: ${{ github.run_number }}
-          VERSION_NAME: 1.${{ github.run_number }}
+          VERSION_CODE: ${{ env.APP_VERSION_CODE }}
+          VERSION_NAME: 1.${{ env.APP_VERSION_CODE }}
         run: |
           set -o pipefail
           log="$(mktemp "$RUNNER_TEMP/gradle-apk.XXXXXX")"
@@ -278,7 +291,7 @@ jobs:
             echo "### Android app signature"
             echo "- Signing key: \`$SIGNING_SOURCE\`"
             echo "- Certificate SHA-256: \`$cert\`"
-            echo "- Version code: \`${{ github.run_number }}\`"
+            echo "- Version code: \`$APP_VERSION_CODE\`"
             echo "- APK SHA-256: \`$(sha256sum ReelForge.apk | cut -d ' ' -f 1)\`"
           } >> "$GITHUB_STEP_SUMMARY"
           if [ "$SIGNING_SOURCE" = secrets ] && [ "$cert" != "$EXPECTED_CERT_SHA256" ]; then
@@ -296,30 +309,34 @@ jobs:
         if: ${{ github.ref == 'refs/heads/main' }}
         env:
           GH_TOKEN: ${{ github.token }}
-          BUILD_NUMBER: ${{ github.run_number }}
           CERT_SHA256: ${{ steps.signature.outputs.cert }}
         run: |
           set -euo pipefail
           # GitHub counts downloads per release, and this release is replaced on every push, so the new
-          # notes carry the old release's running total (see scripts/download-stats.mjs). This is
-          # best-effort: it must never stop the app from being published.
+          # notes carry the old release's running total (see scripts/download-stats.mjs). Carrying the count is
+          # best-effort, but the current release must be read (or be missing) before it is replaced, so the
+          # version code check below can't be skipped.
           marker=""
-          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/android-latest" > "$RUNNER_TEMP/previous-release.json"; then
+          previous=""
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/android-latest" > "$RUNNER_TEMP/previous-release.json" 2> "$RUNNER_TEMP/previous-release.err"; then
             marker="$(node scripts/download-stats.mjs bank "$RUNNER_TEMP/previous-release.json" || true)"
-            # The version code is the run number, which restarts at 1 if this workflow file is renamed or recreated.
-            # Android refuses a lower version code as a downgrade, so never replace a newer release with one.
             previous="$(jq -r '.name // ""' "$RUNNER_TEMP/previous-release.json" 2>/dev/null | sed -n 's/.*(build \([0-9][0-9]*\)).*/\1/p' || true)"
-            if [ -n "$previous" ] && [ "$BUILD_NUMBER" -lt "$previous" ]; then
-              echo "::error::This build's version code ($BUILD_NUMBER) is lower than the published build $previous, so Android would refuse it as a downgrade. The run number restarted (was this workflow renamed?). Add an offset to VERSION_CODE in this workflow so it is at least $previous before publishing."
-              exit 1
-            fi
+          elif ! grep -q 'HTTP 404' "$RUNNER_TEMP/previous-release.err"; then
+            cat "$RUNNER_TEMP/previous-release.err" >&2
+            echo "::error::Couldn't read the current release, so it wasn't replaced: without it this build can't be checked for a version code downgrade. Re-run the job."
+            exit 1
+          fi
+          # Android refuses a lower version code as a downgrade, so never replace a newer release with one.
+          if [ -n "$previous" ] && [ "$APP_VERSION_CODE" -lt "$previous" ]; then
+            echo "::error::This build's version code ($APP_VERSION_CODE) is lower than the published build $previous, so Android would refuse it as a downgrade. The run number restarted (was this workflow renamed?). Raise VERSION_CODE_OFFSET in this workflow so the version code is at least $previous before publishing."
+            exit 1
           fi
           grep -Eqx '<!-- rf-banked-downloads:[0-9]+ -->' <<< "$marker" || marker=""
           sha256="$(sha256sum ReelForge.apk | cut -d ' ' -f 1)"
           {
             echo "Open this page on your Android phone and tap **ReelForge.apk** to download it, then open the file to install. Android asks you to allow installing apps from your browser the first time. Built from ${{ github.sha }}."
             echo
-            echo "- Version code: \`$BUILD_NUMBER\`"
+            echo "- Version code: \`$APP_VERSION_CODE\`"
             echo "- APK SHA-256: \`$sha256\`"
             echo "- Signing certificate SHA-256: \`$CERT_SHA256\`"
             if [ -n "$marker" ]; then
@@ -329,7 +346,7 @@ jobs:
           } > "$RUNNER_TEMP/release-notes.md"
           gh release delete android-latest --yes --cleanup-tag || true
           gh release create android-latest ReelForge.apk \
-            --title "Latest Android app (build ${{ github.run_number }})" \
+            --title "Latest Android app (build $APP_VERSION_CODE)" \
             --target "${{ github.sha }}" \
             --notes-file "$RUNNER_TEMP/release-notes.md"
 
@@ -383,20 +400,21 @@ jobs:
           AZURE_STORAGE_ACCOUNT: ${{ secrets.AZURE_STORAGE_ACCOUNT }}
           CERT_SHA256: ${{ needs.apk.outputs.cert }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          BUILD_NUMBER: ${{ github.run_number }}
+          VERSION_CODE: ${{ needs.apk.outputs.version_code }}
         run: |
           set -euo pipefail
           [ "$CERT_SHA256" = "$EXPECTED_CERT_SHA256" ] || { echo "::error::The APK's certificate '$CERT_SHA256' isn't $EXPECTED_CERT_SHA256, so it wasn't uploaded."; exit 1; }
+          [[ "$VERSION_CODE" =~ ^[0-9]+$ ]] || { echo "::error::The apk job didn't report its version code, so the details couldn't describe the APK."; exit 1; }
           apk=ReelForge.apk
           details=ReelForge.json
-          version_name="1.$BUILD_NUMBER"
+          version_name="1.$VERSION_CODE"
           versioned_apk="ReelForge-$version_name.apk"
           versioned_details="ReelForge-$version_name.json"
           size="$(stat -c %s "$apk")"
           sha256="$(sha256sum "$apk" | cut -d ' ' -f 1)"
           jq -n \
             --arg packageName "$EXPECTED_PACKAGE" \
-            --argjson versionCode "$BUILD_NUMBER" \
+            --argjson versionCode "$VERSION_CODE" \
             --arg versionName "$version_name" \
             --arg fileName "$versioned_apk" \
             --arg commit "$GITHUB_SHA" \
