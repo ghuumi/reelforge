@@ -404,12 +404,28 @@ jobs:
         env:
           AZURE_STORAGE_ACCOUNT: ${{ secrets.AZURE_STORAGE_ACCOUNT }}
           CERT_SHA256: ${{ needs.apk.outputs.cert }}
+          GH_TOKEN: ${{ github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           VERSION_CODE: ${{ needs.apk.outputs.version_code }}
         run: |
           set -euo pipefail
           [ "$CERT_SHA256" = "$EXPECTED_CERT_SHA256" ] || { echo "::error::The APK's certificate '$CERT_SHA256' isn't $EXPECTED_CERT_SHA256, so it wasn't uploaded."; exit 1; }
           [[ "$VERSION_CODE" =~ ^[0-9]+$ ]] || { echo "::error::The apk job didn't report its version code, so the details couldn't describe the APK."; exit 1; }
+          # Re-running only this job reuses its original APK, so recheck the release the apk job published:
+          # a newer build may have replaced it since, and phones on that build can't install this one.
+          if ! release="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/android-latest" --jq '.name // ""')"; then
+            echo "::error::Couldn't read the current Android release, so nothing was uploaded: without it this APK can't be checked for a version code downgrade. Re-run the job."
+            exit 1
+          fi
+          published="$(sed -n 's/.*(build \([0-9][0-9]*\)).*/\1/p' <<< "$release")"
+          if ! [[ "$published" =~ ^[0-9]+$ ]]; then
+            echo "::error::Couldn't read the build number from the current Android release's title, so nothing was uploaded: without it this APK can't be checked for a version code downgrade."
+            exit 1
+          fi
+          if [ "$VERSION_CODE" -lt "$published" ]; then
+            echo "::error::This APK's version code ($VERSION_CODE) is lower than the published build $published, so it wasn't uploaded: phones on the newer build would refuse it as a downgrade."
+            exit 1
+          fi
           apk=ReelForge.apk
           details=ReelForge.json
           version_name="1.$VERSION_CODE"

@@ -85,6 +85,17 @@ describe('APK version code and checksum', () => {
     expect(notes).toContain('Signing certificate SHA-256');
   });
 
+  it('rechecks the published Stable release before uploading to storage', () => {
+    const storage = workflow.slice(workflow.indexOf('\n  storage:\n'));
+    const read = storage.indexOf('gh api "repos/$GITHUB_REPOSITORY/releases/tags/android-latest"');
+    const guard = storage.indexOf('"$VERSION_CODE" -lt "$published"');
+    expect(storage).toContain('GH_TOKEN: ${{ github.token }}');
+    expect(read).toBeGreaterThan(-1);
+    expect(guard).toBeGreaterThan(read);
+    expect(guard).toBeLessThan(storage.indexOf('az storage blob upload'));
+    expect(storage).toContain('s/.*(build \\([0-9][0-9]*\\)).*/\\1/p');
+  });
+
   it('refuses to replace a newer Experimental upload before uploading', () => {
     const guard = experimental.indexOf('"$APP_VERSION_CODE" -lt "$previous"');
     expect(guard).toBeGreaterThan(-1);
