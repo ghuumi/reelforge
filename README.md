@@ -57,7 +57,7 @@ In the camera, apply a look before or during a take. The recording includes the 
 
 ## AssetAndy
 
-Tap **AssetAndy** on the home screen to collect and clip assets. Public builds use screen recordings: record a tab, window or screen in a supported browser, then mark the moments you want to save. The floating **Stop and use** button stops recording and opens it in AssetAndy.
+Tap **AssetAndy** on the home screen to collect and clip assets. Public builds use screen recordings: record a tab, window or screen in a supported browser, or use Android's in-app screen recorder, then mark the moments you want to save. The floating **Stop and use** button stops recording and opens it in AssetAndy; Android also provides a stop action in its recording notification.
 
 If in-app screen recording is unavailable, use your device's screen recorder and choose **Import a screen recording**. To open another recording, tap the folder button in the AssetAndy header. The picker accepts video files only. Screen recordings can contain sensitive or third-party material; only record content you own or have permission to use. Screen recording does not change the permissions or terms that apply to the material.
 

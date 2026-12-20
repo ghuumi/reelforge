@@ -116,6 +116,20 @@ describe('Android data origin', () => {
     expect(system).toContain('getContext().getPackageName()');
   });
 
+  it('owns native screen recording through a foreground MediaProjection service', () => {
+    const manifest = read('android/app/src/main/AndroidManifest.xml');
+    const activity = read(`${JAVA_DIR}/MainActivity.java`);
+    const plugin = read(`${JAVA_DIR}/ReelForgeScreenRecordingPlugin.java`);
+    const service = read(`${JAVA_DIR}/ScreenRecordingService.java`);
+    expect(activity).toContain('registerPlugin(ReelForgeScreenRecordingPlugin.class)');
+    expect(manifest).toContain('android:name=".ScreenRecordingService"');
+    expect(manifest).toContain('android:foregroundServiceType="mediaProjection"');
+    expect(manifest).toContain('android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"');
+    expect(plugin).toContain('createScreenCaptureIntent()');
+    expect(service).toContain('getMediaProjection(');
+    expect(service).toContain('ACTION_STOP');
+  });
+
   it('can open only other known ReelForge and Reelly? editions, never itself, for a manual backup', () => {
     const manifest = read('android/app/src/main/AndroidManifest.xml');
     const system = read(`${JAVA_DIR}/ReelForgeSystemPlugin.java`);

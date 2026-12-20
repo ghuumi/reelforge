@@ -1,0 +1,304 @@
+package io.github.monicariverawork.reelforge;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Intent;
+import android.content.pm.ServiceInfo;
+import android.hardware.display.DisplayManager;
+import android.hardware.display.VirtualDisplay;
+import android.media.MediaRecorder;
+import android.media.projection.MediaProjection;
+import android.media.projection.MediaProjectionManager;
+import android.os.Build;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.util.DisplayMetrics;
+import android.util.Log;
+import android.view.WindowManager;
+import androidx.core.app.NotificationCompat;
+import androidx.core.app.ServiceCompat;
+import java.io.IOException;
+
+/**
+ * Android-owned MediaProjection recorder. A foreground notification keeps capture alive while other apps are shown.
+ */
+public final class ScreenRecordingService extends Service {
+    static final String ACTION_START = "io.github.monicariverawork.reelforge.screen.START";
+    static final String ACTION_STOP = "io.github.monicariverawork.reelforge.screen.STOP";
+    static final String EXTRA_RESULT_CODE = "resultCode";
+    static final String EXTRA_PROJECTION_DATA = "projectionData";
+    private static final String TAG = "ReelforgeScreenRecord";
+    private static final String CHANNEL = "screen_recording";
+    private static final int NOTIFICATION_ID = 8201;
+    private static volatile Listener listener;
+    private static volatile boolean running;
+    private MediaProjection projection;
+    private VirtualDisplay display;
+    private MediaRecorder recorder;
+    private ScreenRecordingStore.Result pending;
+    private boolean finishing;
+
+    interface Listener {
+        void onStarted();
+        void onComplete(ScreenRecordingStore.Result result);
+        void onFailed(String message);
+    }
+
+    static void setListener(Listener next) {
+        listener = next;
+    }
+
+    static void clearListener(Listener current) {
+        if (listener == current) listener = null;
+    }
+
+    static boolean isRunning() {
+        return running;
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent == null) return START_NOT_STICKY;
+        if (ACTION_STOP.equals(intent.getAction())) {
+            finishRecording(null);
+            return START_NOT_STICKY;
+        }
+        if (!ACTION_START.equals(intent.getAction())) return START_NOT_STICKY;
+        if (running) {
+            Listener active = listener;
+            if (active != null) active.onStarted();
+            return START_NOT_STICKY;
+        }
+        try {
+            pending = ScreenRecordingStore.pending(this);
+            startForegroundCapture();
+            int resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0);
+            Intent projectionData = projectionData(intent);
+            if (resultCode == 0 || projectionData == null) {
+                throw new IOException("Screen capture permission was not provided.");
+            }
+            startProjection(resultCode, projectionData);
+        } catch (Exception error) {
+            Log.e(TAG, "Could not start screen recording", error);
+            finishRecording(readable(error));
+        }
+        return START_NOT_STICKY;
+    }
+
+    private void startProjection(int resultCode, Intent projectionData) throws IOException {
+        MediaProjectionManager manager = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
+        if (manager == null) throw new IOException("Screen capture is unavailable on this device.");
+        projection = manager.getMediaProjection(resultCode, projectionData);
+        if (projection == null) throw new IOException("Screen capture permission was denied.");
+        projection.registerCallback(new MediaProjection.Callback() {
+            @Override
+            public void onStop() {
+                finishRecording(null);
+            }
+        }, new Handler(Looper.getMainLooper()));
+
+        DisplayMetrics metrics = new DisplayMetrics();
+        WindowManager windows = (WindowManager) getSystemService(WINDOW_SERVICE);
+        if (windows == null) throw new IOException("Could not measure this screen.");
+        windows.getDefaultDisplay().getRealMetrics(metrics);
+        int width = metrics.widthPixels;
+        int height = metrics.heightPixels;
+        double scale = Math.min(1d, 1080d / Math.max(width, height));
+        width = even(Math.max(2, (int) Math.round(width * scale)));
+        height = even(Math.max(2, (int) Math.round(height * scale)));
+
+        recorder = new MediaRecorder();
+        recorder.setVideoSource(MediaRecorder.VideoSource.SURFACE);
+        recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+        recorder.setVideoEncoder(MediaRecorder.VideoEncoder.H264);
+        recorder.setVideoSize(width, height);
+        recorder.setVideoFrameRate(30);
+        recorder.setVideoEncodingBitRate(Math.max(2_000_000, Math.min(8_000_000, width * height * 5)));
+        recorder.setOutputFile(pending.file.getPath());
+        recorder.setOnErrorListener((unused, what, extra) -> {
+            Log.e(TAG, "MediaRecorder failed: " + what + "/" + extra);
+            finishRecording("The screen recording failed. Try again.");
+        });
+        recorder.prepare();
+        display = projection.createVirtualDisplay(
+            "Reelly? screen recording",
+            width,
+            height,
+            metrics.densityDpi,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+            recorder.getSurface(),
+            null,
+            null
+        );
+        if (display == null) throw new IOException("Could not capture this screen.");
+        recorder.start();
+        running = true;
+        Listener active = listener;
+        if (active != null) active.onStarted();
+    }
+
+    private void startForegroundCapture() {
+        createNotificationChannel();
+        Notification notification = new NotificationCompat.Builder(this, CHANNEL)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("Recording screen")
+            .setContentText("Return to Reelly? or tap Stop to finish.")
+            .setContentIntent(appIntent())
+            .setOngoing(true)
+            .addAction(
+                android.R.drawable.ic_media_pause,
+                "Stop and use",
+                stopIntent()
+            )
+            .build();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            );
+        } else {
+            startForeground(NOTIFICATION_ID, notification);
+        }
+    }
+
+    private PendingIntent appIntent() {
+        Intent open = new Intent(this, MainActivity.class)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        return PendingIntent.getActivity(
+            this,
+            0,
+            open,
+            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+    }
+
+    private PendingIntent stopIntent() {
+        Intent stop = new Intent(this, ScreenRecordingService.class).setAction(ACTION_STOP);
+        return PendingIntent.getService(
+            this,
+            1,
+            stop,
+            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+    }
+
+    private void createNotificationChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+        NotificationChannel channel = new NotificationChannel(
+            CHANNEL,
+            "Screen recording",
+            NotificationManager.IMPORTANCE_LOW
+        );
+        channel.setDescription("Shows while Reelly? records the screen.");
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        if (manager != null) manager.createNotificationChannel(channel);
+    }
+
+    private void finishRecording(String suppliedFailure) {
+        if (finishing) return;
+        finishing = true;
+        running = false;
+        String failure = suppliedFailure;
+        try {
+            if (recorder != null) {
+                try {
+                    recorder.stop();
+                } catch (RuntimeException error) {
+                    if (failure == null) failure = "The screen recording stopped before a video was ready.";
+                    Log.w(TAG, "Could not finalize screen recording", error);
+                }
+            }
+        } finally {
+            releaseCapture();
+        }
+
+        ScreenRecordingStore.Result result = null;
+        if (pending != null) {
+            try {
+                if (failure == null) result = ScreenRecordingStore.complete(this, pending.id);
+                else ScreenRecordingStore.fail(this, pending.id);
+            } catch (IOException error) {
+                failure = readable(error);
+                ScreenRecordingStore.fail(this, pending.id);
+            }
+        } else if (failure == null) {
+            failure = "The screen recording could not be opened.";
+            ScreenRecordingStore.recoverInterrupted(this);
+        }
+
+        Listener active = listener;
+        if (result != null && failure == null) {
+            if (active != null) active.onComplete(result);
+        } else {
+            String message = failure == null ? "The screen recording failed. Try again." : failure;
+            if (active != null) active.onFailed(message);
+        }
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);
+        stopSelf();
+    }
+
+    private void releaseCapture() {
+        if (display != null) {
+            try {
+                display.release();
+            } catch (RuntimeException error) {
+                Log.w(TAG, "Could not release recording display", error);
+            }
+            display = null;
+        }
+        if (recorder != null) {
+            try {
+                recorder.reset();
+                recorder.release();
+            } catch (RuntimeException error) {
+                Log.w(TAG, "Could not release screen recorder", error);
+            }
+            recorder = null;
+        }
+        if (projection != null) {
+            try {
+                projection.stop();
+            } catch (RuntimeException error) {
+                Log.w(TAG, "Could not release screen capture permission", error);
+            }
+            projection = null;
+        }
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+
+    @Override
+    public void onDestroy() {
+        if (!finishing) finishRecording("Screen recording stopped before it could finish.");
+        running = false;
+        super.onDestroy();
+    }
+
+    @SuppressWarnings("deprecation")
+    private static Intent projectionData(Intent intent) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return intent.getParcelableExtra(EXTRA_PROJECTION_DATA, Intent.class);
+        }
+        return intent.getParcelableExtra(EXTRA_PROJECTION_DATA);
+    }
+
+    private static int even(int value) {
+        return value % 2 == 0 ? value : value - 1;
+    }
+
+    private static String readable(Exception error) {
+        String message = error.getMessage();
+        return message == null || message.trim().isEmpty()
+            ? "Could not start screen recording. Try again."
+            : message;
+    }
+}

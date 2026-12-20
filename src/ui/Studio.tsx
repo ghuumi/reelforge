@@ -926,7 +926,7 @@ export function Studio() {
           <ArrowLeft size={22} />
         </button>
         <h1>AssetAndy</h1>
-        <button className="icon-btn" aria-label={isNative() ? 'Screen recording help' : 'Record screen'} title={isNative() ? 'Screen recording help' : 'Record screen'} disabled={!!busy} onClick={() => window.dispatchEvent(new Event('reelforgeRecordScreen'))}>
+        <button className="icon-btn" aria-label="Record screen" title="Record screen" disabled={!!busy} onClick={() => window.dispatchEvent(new Event('reelforgeRecordScreen'))}>
           <ScreenShare size={22} />
         </button>
         {recordingOnly && source && (

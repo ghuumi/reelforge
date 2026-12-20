@@ -1,3 +1,4 @@
+import { Children, isValidElement, type ReactElement, type ReactNode } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { openStudioSource } from '../lib/navigation/route';
 import { toast } from '../state/editor/store';
@@ -5,6 +6,17 @@ import { toast } from '../state/editor/store';
 let ScreenRecorder: typeof import('./ScreenRecorder').ScreenRecorder;
 
 const harness = vi.hoisted(() => ({ slots: [] as unknown[], cursor: 0, effects: [] as (() => void)[], native: false }));
+const screen = vi.hoisted(() => ({
+  supported: true,
+  status: { recording: false, result: null as unknown },
+  start: vi.fn(async () => undefined),
+  stop: vi.fn(async () => undefined),
+  read: vi.fn(async (result: { name: string; mime: string }) =>
+    new File(['native video'], result.name, { type: result.mime })),
+  complete: null as ((result: unknown) => void) | null,
+  failed: null as ((message: string) => void) | null,
+  remove: vi.fn(async () => undefined),
+}));
 vi.mock('react', async (original) => ({
   ...await original<typeof import('react')>(),
   useRef: (initial: unknown) => {
@@ -27,6 +39,21 @@ vi.mock('react', async (original) => ({
 vi.mock('../lib/navigation/route', () => ({ openStudioSource: vi.fn() }));
 vi.mock('../state/editor/store', () => ({ toast: vi.fn() }));
 vi.mock('../lib/platform/native', () => ({ isNative: () => harness.native }));
+vi.mock('../lib/platform/screenRecording', () => ({
+  canNativeScreenRecord: () => screen.supported,
+  nativeScreenRecordingStatus: async () => screen.status,
+  startNativeScreenRecording: screen.start,
+  stopNativeScreenRecording: screen.stop,
+  readNativeScreenRecording: screen.read,
+  watchNativeScreenRecording: async (listeners: {
+    onComplete: (result: unknown) => void;
+    onFailed: (message: string) => void;
+  }) => {
+    screen.complete = listeners.onComplete;
+    screen.failed = listeners.onFailed;
+    return screen.remove;
+  },
+}));
 
 class MockRecorder {
   state = 'inactive';
@@ -49,11 +76,25 @@ function render() {
   return result;
 }
 
+function recordingStopButton() {
+  const root = render() as ReactElement<{ children: ReactNode }> | null;
+  if (!root) throw new Error('Missing recording controls');
+  const button = Children.toArray(root.props.children).find(
+    (child) => isValidElement(child) && child.type === 'button',
+  ) as ReactElement<{ onClick: () => void }> | undefined;
+  if (!button) throw new Error('Missing stop button');
+  return button.props;
+}
+
 beforeEach(async () => {
   vi.resetModules();
   harness.slots = [];
   harness.effects = [];
   harness.native = false;
+  screen.supported = true;
+  screen.status = { recording: false, result: null };
+  screen.complete = null;
+  screen.failed = null;
   vi.clearAllMocks();
   vi.stubGlobal('window', new EventTarget());
   vi.stubGlobal('history', { pushState: vi.fn(), back: vi.fn() });
@@ -111,15 +152,54 @@ it('explains when screen capture is unavailable', () => {
   expect(openStudioSource).not.toHaveBeenCalled();
 });
 
-it('does not offer unavailable screen capture in the native app', () => {
+it('records in Android and opens a result stopped from the notification', async () => {
   harness.native = true;
   const getDisplayMedia = vi.fn(async () => ({}));
   vi.stubGlobal('navigator', { mediaDevices: { getDisplayMedia } });
   vi.stubGlobal('MediaRecorder', MockRecorder);
   render();
   window.dispatchEvent(new Event('reelforgeRecordScreen'));
-  expect(toast).toHaveBeenCalledWith(expect.stringContaining('Use your device screen recorder and import the file'), 'error');
+  await vi.waitFor(() => expect(screen.start).toHaveBeenCalledOnce());
+  expect(render()).not.toBeNull();
+  recordingStopButton().onClick();
+  expect(screen.stop).toHaveBeenCalledOnce();
   expect(getDisplayMedia).not.toHaveBeenCalled();
+  const result = {
+    id: 'screen-1',
+    name: 'Screen recording.mp4',
+    mime: 'video/mp4',
+    size: 12,
+  };
+  screen.complete?.(result);
+  await vi.waitFor(() => expect(openStudioSource).toHaveBeenCalledOnce());
+  expect(screen.read).toHaveBeenCalledWith(result);
+  const [file, from] = vi.mocked(openStudioSource).mock.calls[0];
+  expect(from).toBe('screen');
+  expect(file.name).toBe('Screen recording.mp4');
+  expect(file.type).toBe('video/mp4');
+  expect(render()).toBeNull();
+});
+
+it('keeps the fallback message for unsupported native platforms', () => {
+  harness.native = true;
+  screen.supported = false;
+  const getDisplayMedia = vi.fn(async () => ({}));
+  vi.stubGlobal('navigator', { mediaDevices: { getDisplayMedia } });
+  vi.stubGlobal('MediaRecorder', MockRecorder);
+  render();
+  window.dispatchEvent(new Event('reelforgeRecordScreen'));
+  expect(toast).toHaveBeenCalledWith(expect.stringContaining('Use your device screen recorder and import the file'), 'error');
+  expect(screen.start).not.toHaveBeenCalled();
+  expect(getDisplayMedia).not.toHaveBeenCalled();
+  expect(openStudioSource).not.toHaveBeenCalled();
+});
+
+it('explains when Android screen capture consent is cancelled', async () => {
+  harness.native = true;
+  screen.start.mockRejectedValueOnce(new Error('Screen recording was cancelled.'));
+  render();
+  window.dispatchEvent(new Event('reelforgeRecordScreen'));
+  await vi.waitFor(() => expect(toast).toHaveBeenCalledWith('Screen recording was cancelled.', 'error'));
   expect(openStudioSource).not.toHaveBeenCalled();
 });
 
