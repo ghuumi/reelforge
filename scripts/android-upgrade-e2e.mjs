@@ -388,6 +388,61 @@ async function clickButton(app, label) {
   })()`));
 }
 
+/** Each node of a `uiautomator dump`, with its text, resource id, package, enabled state and centre point. */
+function screenNodes(xml) {
+  return (xml.match(/<node [^>]*>/g) ?? []).map(node => {
+    const attribute = name => node.match(new RegExp(` ${name}="([^"]*)"`))?.[1] ?? '';
+    const bounds = attribute('bounds').match(/^\[(\d+),(\d+)\]\[(\d+),(\d+)\]$/)?.slice(1).map(Number);
+    return {
+      text: attribute('text'),
+      id: attribute('resource-id'),
+      app: attribute('package'),
+      enabled: attribute('enabled') === 'true',
+      point: bounds && [Math.floor((bounds[0] + bounds[2]) / 2), Math.floor((bounds[1] + bounds[3]) / 2)],
+    };
+  });
+}
+
+/** Dumps the views on screen with uiautomator. */
+function screenDump() {
+  const file = '/sdcard/upgrade-e2e-screen.xml';
+  // uiautomator exits 0 even when it writes nothing, so the old dump is removed first and can't pass for this one.
+  adb('shell', 'rm', '-f', file);
+  adb('shell', 'uiautomator', 'dump', file);
+  return adb('shell', 'cat', file);
+}
+
+/**
+ * Finds Wait on a system "<app> isn't responding" dialog in a `uiautomator dump`, with the dialog's title, or returns
+ * null. The title's apostrophe may be straight, curly or escaped.
+ */
+export function notRespondingWait(xml) {
+  const nodes = screenNodes(xml);
+  const title = nodes.find(node => /\bisn\S{1,8}t responding\b/i.test(node.text))?.text;
+  const wait = title && nodes.find(node => node.enabled && node.point &&
+    (node.id === 'android:id/aerr_wait' || node.text.toLowerCase() === 'wait'));
+  return wait ? { point: wait.point, title } : null;
+}
+
+/**
+ * The emulator's Pixel Launcher can stop responding. While it stays stuck, Android shows its "isn't responding" dialog
+ * again about five seconds after each Wait, and the dialog covers and dims what the test reads on screen. So a step
+ * that finds the dialog in `xml` taps Wait, says so, and throws to look again.
+ */
+function answerNotResponding(xml, what) {
+  const dialog = notRespondingWait(xml);
+  if (!dialog) return;
+  adb('shell', 'input', 'tap', ...dialog.point.map(String));
+  console.log(`Tapped Wait on "${dialog.title}", which covered ${what}`);
+  throw new Error(`"${dialog.title}" covered ${what}, so the test tapped Wait.`);
+}
+
+/** Whether a system "isn't responding" dialog is up, found without the seconds a uiautomator dump takes. */
+function notRespondingShown() {
+  // Android titles the dialog's window "Application Not Responding: <process>".
+  return adbQuiet('shell', 'dumpsys window windows | grep -q "Application Not Responding"').ok;
+}
+
 export async function openRecoveredVideo(app) {
   await retry('Opening the recovered project from Home', () => app.evaluate(`(() => {
     const row = Array.from(document.querySelectorAll('.project-open')).find(b => b.innerText.includes('Android upgrade project'));
@@ -404,25 +459,32 @@ export async function openRecoveredVideo(app) {
     })()`);
     if (!point) return false;
     const rgb = await sharp(await app.screenshot()).extract({ ...point, width: 1, height: 1 }).removeAlpha().raw().toBuffer();
-    if (rgb[0] >= 50 || rgb[1] <= 200 || rgb[2] >= 50) throw new Error(`Preview at ${JSON.stringify(point)} was RGB ${[...rgb]}.`);
+    if (rgb[0] >= 50 || rgb[1] <= 200 || rgb[2] >= 50) {
+      // An "isn't responding" dialog dims the whole screen: in CI it turned this green frame into 0,102,0.
+      if (notRespondingShown()) answerNotResponding(screenDump(), 'the preview');
+      throw new Error(`Preview at ${JSON.stringify(point)} was RGB ${[...rgb]}.`);
+    }
     return [...rgb];
   });
+}
+
+/** Finds the enabled DocumentsUI button labelled `label` once the folder picker shows ReelForge, or throws. */
+export function pickerButton(xml, label) {
+  const nodes = screenNodes(xml);
+  const button = nodes.find(node => node.app.endsWith('.documentsui') && node.enabled && node.point &&
+    node.text.toLowerCase() === label.toLowerCase());
+  if (!button || !xml.includes('ReelForge')) {
+    throw new Error(`Picker labels: ${nodes.map(node => node.text).filter(Boolean).join(', ')}`);
+  }
+  return button.point;
 }
 
 // Exercise DocumentsUI on the English API 35 emulator, not a synthetic URI or a mocked plugin.
 async function tapPickerButton(label) {
   const point = await retry(`DocumentsUI: ${label}`, () => {
-    adb('shell', 'uiautomator', 'dump', '/sdcard/recovery-picker.xml');
-    const xml = adb('shell', 'cat', '/sdcard/recovery-picker.xml');
-    const nodes = xml.match(/<node [^>]*>/g) ?? [];
-    const button = nodes.find(node => node.includes('.documentsui"') && node.includes('enabled="true"') &&
-      node.toLowerCase().includes(`text="${label.toLowerCase()}"`));
-    const bounds = button?.match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/);
-    if (!bounds || !xml.includes('ReelForge')) {
-      throw new Error(`Picker labels: ${nodes.map(node => node.match(/text="([^"]+)"/)?.[1]).filter(Boolean).join(', ')}`);
-    }
-    const [, left, top, right, bottom] = bounds.map(Number);
-    return [Math.floor((left + right) / 2), Math.floor((top + bottom) / 2)];
+    const xml = screenDump();
+    answerNotResponding(xml, 'the folder picker');
+    return pickerButton(xml, label);
   }, 30_000);
   adb('shell', 'input', 'tap', ...point.map(String));
   console.log(`DocumentsUI: ${label} for ReelForge`);
