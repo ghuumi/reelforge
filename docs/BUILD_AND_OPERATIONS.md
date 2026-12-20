@@ -258,12 +258,13 @@ installs the candidate with `adb install -r`, and verifies the retained records.
 It then clears only the WebView origin storage and verifies that the chunked
 recovery directory restores the same project and files. Finally a fresh Stable
 install uses Android's folder picker to grant access to `Documents/ReelForge`
-and recover Experimental's copy. If a system dialog such as "Pixel Launcher
-isn't responding" covers the picker, the test taps Wait and looks again.
-The test checks Stable's new recovery copy,
+and recover Experimental's copy. The test checks Stable's new recovery copy,
 restarts Stable, compares both files byte for byte, finds the clip in the library,
 opens the project from Home and checks that the preview shows the green frame
-after the trim, not the red lead-in of `scripts/upgrade.webm`. Use a disposable
+after the trim, not the red lead-in of `scripts/upgrade.webm`. When a system
+dialog such as "Pixel Launcher isn't responding" covers the picker or dims the
+preview, the test taps Wait and looks again (while the launcher stays stuck,
+Android shows that dialog again a few seconds after each Wait). Use a disposable
 emulator only: this test uninstalls its baseline package. Every DevTools wait in
 `scripts/android-upgrade-e2e.mjs` has a time limit, and the socket is reopened
 if the WebView drops it, so a lost connection is retried instead of ending the
