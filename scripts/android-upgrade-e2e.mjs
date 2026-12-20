@@ -409,20 +409,49 @@ export async function openRecoveredVideo(app) {
   });
 }
 
+/**
+ * Reads one `uiautomator dump` of the folder picker and returns where to tap: the enabled DocumentsUI button labelled
+ * `label` once the picker shows the ReelForge folder, or Wait on a system "isn't responding" dialog in front of the
+ * picker, whose title is then `notResponding`. Throws with the labels on screen when it finds neither.
+ */
+export function pickerTarget(xml, label) {
+  const nodes = (xml.match(/<node [^>]*>/g) ?? []).map(node => {
+    const attribute = name => node.match(new RegExp(` ${name}="([^"]*)"`))?.[1] ?? '';
+    const bounds = attribute('bounds').match(/^\[(\d+),(\d+)\]\[(\d+),(\d+)\]$/)?.slice(1).map(Number);
+    return {
+      text: attribute('text'),
+      id: attribute('resource-id'),
+      app: attribute('package'),
+      enabled: attribute('enabled') === 'true',
+      point: bounds && [Math.floor((bounds[0] + bounds[2]) / 2), Math.floor((bounds[1] + bounds[3]) / 2)],
+    };
+  });
+  // The emulator's Pixel Launcher can stop responding under load, and its dialog can then cover the picker for longer
+  // than the test waits. Its title is "<app> isn't responding", with the apostrophe straight, curly or escaped.
+  const title = nodes.find(node => /\bisn\S{1,8}t responding\b/i.test(node.text))?.text;
+  const wait = title && nodes.find(node => node.enabled && node.point &&
+    (node.id === 'android:id/aerr_wait' || node.text.toLowerCase() === 'wait'));
+  if (wait) return { point: wait.point, notResponding: title };
+  const button = nodes.find(node => node.app.endsWith('.documentsui') && node.enabled && node.point &&
+    node.text.toLowerCase() === label.toLowerCase());
+  if (!button || !xml.includes('ReelForge')) {
+    throw new Error(`Picker labels: ${nodes.map(node => node.text).filter(Boolean).join(', ')}`);
+  }
+  return { point: button.point };
+}
+
 // Exercise DocumentsUI on the English API 35 emulator, not a synthetic URI or a mocked plugin.
 async function tapPickerButton(label) {
   const point = await retry(`DocumentsUI: ${label}`, () => {
+    // uiautomator exits 0 even when it writes nothing, so the old dump is removed first and can't pass for this one.
+    adb('shell', 'rm', '-f', '/sdcard/recovery-picker.xml');
     adb('shell', 'uiautomator', 'dump', '/sdcard/recovery-picker.xml');
-    const xml = adb('shell', 'cat', '/sdcard/recovery-picker.xml');
-    const nodes = xml.match(/<node [^>]*>/g) ?? [];
-    const button = nodes.find(node => node.includes('.documentsui"') && node.includes('enabled="true"') &&
-      node.toLowerCase().includes(`text="${label.toLowerCase()}"`));
-    const bounds = button?.match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/);
-    if (!bounds || !xml.includes('ReelForge')) {
-      throw new Error(`Picker labels: ${nodes.map(node => node.match(/text="([^"]+)"/)?.[1]).filter(Boolean).join(', ')}`);
-    }
-    const [, left, top, right, bottom] = bounds.map(Number);
-    return [Math.floor((left + right) / 2), Math.floor((top + bottom) / 2)];
+    const target = pickerTarget(adb('shell', 'cat', '/sdcard/recovery-picker.xml'), label);
+    if (!target.notResponding) return target.point;
+    adb('shell', 'input', 'tap', ...target.point.map(String));
+    console.log(`Tapped Wait on "${target.notResponding}", which covered the folder picker`);
+    // Dump again: the picker is back once the dialog closes, but the dialog can come back too.
+    throw new Error(`"${target.notResponding}" covered the folder picker, so the test tapped Wait.`);
   }, 30_000);
   adb('shell', 'input', 'tap', ...point.map(String));
   console.log(`DocumentsUI: ${label} for ReelForge`);

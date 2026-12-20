@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { afterEach, describe, expect, it } from 'vitest';
-import { DevTools, retry } from './android-upgrade-e2e.mjs';
+import { DevTools, pickerTarget, retry } from './android-upgrade-e2e.mjs';
 
 // Stands in for the WebView's DevTools endpoint: it refuses the WebSocket handshake, or accepts it and never answers.
 async function endpoint({ refuse = false } = {}) {
@@ -69,5 +69,38 @@ describe('the upgrade test’s WebView DevTools connection', () => {
 
   it('stops retrying at its deadline even when an attempt never settles', async () => {
     await expect(retry('WebView', () => new Promise(() => undefined), 100)).rejects.toThrow('WebView did not become ready');
+  });
+});
+
+// One node of a `uiautomator dump`.
+const node = ({ text, id = '', app = 'android', bounds }) =>
+  `<node index="0" text="${text}" resource-id="${id}" class="android.widget.Button" package="${app}" content-desc="" ` +
+  'checkable="false" checked="false" clickable="true" enabled="true" focusable="true" focused="false" ' +
+  `scrollable="false" long-clickable="false" password="false" selected="false" bounds="${bounds}" />`;
+const dump = (...nodes) =>
+  `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation="0">${nodes.join('')}</hierarchy>`;
+
+describe('the upgrade test’s folder picker taps', () => {
+  // In run 50559273642 this dialog covered DocumentsUI for the whole 30 s the test waited for the picker.
+  it.each([`isn't`, 'isn’t', 'isn&apos;t'])('answers a "Pixel Launcher %s responding" dialog with Wait', (isnt) => {
+    const title = `Pixel Launcher ${isnt} responding`;
+    const xml = dump(
+      node({ text: title, id: 'android:id/alertTitle', bounds: '[140,1012][940,1083]' }),
+      node({ text: 'Close app', id: 'android:id/aerr_close', bounds: '[77,1146][1003,1272]' }),
+      node({ text: 'Wait', id: 'android:id/aerr_wait', bounds: '[77,1272][1003,1398]' }),
+    );
+
+    expect(pickerTarget(xml, 'Use this folder')).toEqual({ point: [540, 1335], notResponding: title });
+  });
+
+  it('taps the DocumentsUI button once the picker shows the ReelForge folder', () => {
+    const app = 'com.google.android.documentsui';
+    const xml = dump(
+      node({ text: 'ReelForge', app, bounds: '[42,326][320,410]' }),
+      node({ text: 'Cancel', id: 'android:id/button2', app, bounds: '[160,2220][580,2340]' }),
+      node({ text: 'Use this folder', id: 'android:id/button1', app, bounds: '[600,2220][1040,2340]' }),
+    );
+
+    expect(pickerTarget(xml, 'Use this folder')).toEqual({ point: [820, 2280] });
   });
 });
