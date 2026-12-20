@@ -1,47 +1,47 @@
 # Reelly? download stats
 
-**119 downloads** of the Android app so far.
+**132 downloads** of the Android app so far.
 
 | Yesterday | Last 7 days | Last 30 days |
 | ---: | ---: | ---: |
-| 6 | 33 | 91 |
+| 11 | 42 | 102 |
 
-Counting since Thu 12 Nov 2026. Updated Sat 19 Dec 2026 at 05:03 UTC. Days run from midnight to midnight UTC. Each finished week is also posted as an [issue](https://github.com/ghuumi/reelforge/issues?q=label%3Adownload-report).
+Counting since Thu 12 Nov 2026. Updated Sun 20 Dec 2026 at 04:54 UTC. Days run from midnight to midnight UTC. Each finished week is also posted as an [issue](https://github.com/ghuumi/reelforge/issues?q=label%3Adownload-report).
 
 ## Last 30 days
 
 | Day | Downloads | |
 | --- | ---: | --- |
-| Fri 18 Dec | 6 | █████████████████████ |
-| Thu 17 Dec | 4 | ██████████████ |
-| Wed 16 Dec | 7 | ████████████████████████ |
-| Tue 15 Dec | 4 | ██████████████ |
-| Mon 14 Dec | 4 | ██████████████ |
-| Sun 13 Dec | 6 | █████████████████████ |
-| Sat 12 Dec | 2 | ███████ |
-| Fri 11 Dec | 1 | ███ |
-| Thu 10 Dec | 2 | ███████ |
-| Wed 9 Dec | 3 | ██████████ |
-| Tue 8 Dec | 3 | ██████████ |
-| Mon 7 Dec | 2 | ███████ |
-| Sun 6 Dec | 3 | ██████████ |
-| Sat 5 Dec | 2 | ███████ |
-| Fri 4 Dec | 5 | █████████████████ |
+| Sat 19 Dec | 11 | ████████████████████████ |
+| Fri 18 Dec | 6 | █████████████ |
+| Thu 17 Dec | 4 | █████████ |
+| Wed 16 Dec | 7 | ███████████████ |
+| Tue 15 Dec | 4 | █████████ |
+| Mon 14 Dec | 4 | █████████ |
+| Sun 13 Dec | 6 | █████████████ |
+| Sat 12 Dec | 2 | ████ |
+| Fri 11 Dec | 1 | ██ |
+| Thu 10 Dec | 2 | ████ |
+| Wed 9 Dec | 3 | ███████ |
+| Tue 8 Dec | 3 | ███████ |
+| Mon 7 Dec | 2 | ████ |
+| Sun 6 Dec | 3 | ███████ |
+| Sat 5 Dec | 2 | ████ |
+| Fri 4 Dec | 5 | ███████████ |
 | Thu 3 Dec | 0 |  |
-| Wed 2 Dec | 6 | █████████████████████ |
-| Tue 1 Dec | 6 | █████████████████████ |
-| Mon 30 Nov | 7 | ████████████████████████ |
-| Sun 29 Nov | 5 | █████████████████ |
-| Sat 28 Nov | 3 | ██████████ |
-| Fri 27 Nov | 2 | ███████ |
-| Thu 26 Nov | 2 | ███████ |
-| Wed 25 Nov | 3 | ██████████ |
-| Tue 24 Nov | 1 | ███ |
+| Wed 2 Dec | 6 | █████████████ |
+| Tue 1 Dec | 6 | █████████████ |
+| Mon 30 Nov | 7 | ███████████████ |
+| Sun 29 Nov | 5 | ███████████ |
+| Sat 28 Nov | 3 | ███████ |
+| Fri 27 Nov | 2 | ████ |
+| Thu 26 Nov | 2 | ████ |
+| Wed 25 Nov | 3 | ███████ |
+| Tue 24 Nov | 1 | ██ |
 | Mon 23 Nov | 0 |  |
-| Sun 22 Nov | 1 | ███ |
-| Sat 21 Nov | 1 | ███ |
+| Sun 22 Nov | 1 | ██ |
+| Sat 21 Nov | 1 | ██ |
 | Fri 20 Nov | 0 |  |
-| Thu 19 Nov | 0 |  |
 
 ## Week by week
 
