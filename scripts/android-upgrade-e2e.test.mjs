@@ -1,7 +1,11 @@
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
-import { afterEach, describe, expect, it } from 'vitest';
-import { DevTools, notRespondingWait, pickerButton, retry } from './android-upgrade-e2e.mjs';
+import sharp from 'sharp';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DevTools, notRespondingWait, openRecoveredVideo, pickerButton, retry } from './android-upgrade-e2e.mjs';
+
+vi.mock('node:child_process', () => ({ execFileSync: vi.fn() }));
 
 // Stands in for the WebView's DevTools endpoint: it refuses the WebSocket handshake, or accepts it and never answers.
 async function endpoint({ refuse = false } = {}) {
@@ -103,5 +107,51 @@ describe('the upgrade test’s screen reading', () => {
 
     expect(notRespondingWait(xml)).toBeNull();
     expect(pickerButton(xml, 'Use this folder')).toEqual([820, 2280]);
+  });
+});
+
+describe('the recovered video preview', () => {
+  afterEach(() => vi.mocked(execFileSync).mockReset());
+
+  async function appWithFrames(first) {
+    const image = (green) => sharp({
+      create: { width: 1, height: 1, channels: 3, background: { r: 0, g: green, b: 0 } },
+    }).png().toBuffer();
+    const app = {
+      evaluate: vi.fn().mockResolvedValueOnce(true).mockResolvedValue({ left: 0, top: 0 }),
+      screenshot: vi.fn().mockResolvedValueOnce(await image(first)).mockResolvedValue(await image(255)),
+    };
+    return app;
+  }
+
+  it('taps Wait on an ANR covering a dimmed frame, then checks the preview again', async () => {
+    const xml = dump(
+      node({ text: "Pixel Launcher isn't responding", id: 'android:id/alertTitle', bounds: '[140,1012][940,1083]' }),
+      node({ text: 'Wait', id: 'android:id/aerr_wait', bounds: '[77,1272][1003,1398]' }),
+    );
+    vi.mocked(execFileSync).mockImplementation((_, args) => args[1] === 'cat' ? xml : '');
+    const app = await appWithFrames(102);
+
+    await expect(openRecoveredVideo(app)).resolves.toEqual([0, 255, 0]);
+    expect(app.screenshot).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(execFileSync).mock.calls.map(([, args]) => args)).toEqual([
+      ['shell', 'dumpsys window windows | grep -q "Application Not Responding"'],
+      ['shell', 'rm', '-f', '/sdcard/upgrade-e2e-screen.xml'],
+      ['shell', 'uiautomator', 'dump', '/sdcard/upgrade-e2e-screen.xml'],
+      ['shell', 'cat', '/sdcard/upgrade-e2e-screen.xml'],
+      ['shell', 'input', 'tap', '540', '1335'],
+    ]);
+    expect(vi.mocked(execFileSync).mock.invocationCallOrder[4]).toBeLessThan(app.screenshot.mock.invocationCallOrder[1]);
+  });
+
+  it('retries a bad frame without dumping the screen when no ANR window is present', async () => {
+    vi.mocked(execFileSync).mockImplementation(() => { throw new Error('No ANR window'); });
+    const app = await appWithFrames(102);
+
+    await expect(openRecoveredVideo(app)).resolves.toEqual([0, 255, 0]);
+    expect(app.screenshot).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(execFileSync).mock.calls.map(([, args]) => args)).toEqual([
+      ['shell', 'dumpsys window windows | grep -q "Application Not Responding"'],
+    ]);
   });
 });
