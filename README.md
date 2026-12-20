@@ -2,7 +2,20 @@
 
 A full video editor for content creators that runs on your phone. Edit, caption and export without an account, automatic uploads, an app-added watermark or subscription. Creators can optionally add their own image watermark to a project. Everything, including speech-to-text and video encoding, happens on the device.
 
+[![Deploy](https://github.com/ghuumi/reelforge/actions/workflows/deploy.yml/badge.svg)](https://github.com/ghuumi/reelforge/actions/workflows/deploy.yml)
+[![Android app](https://github.com/ghuumi/reelforge/actions/workflows/android.yml/badge.svg)](https://github.com/ghuumi/reelforge/actions/workflows/android.yml)
+[![License: source-available](https://img.shields.io/badge/license-source--available-blue)](#license)
+
 **Open it:** https://ghuumi.github.io/reelforge/
+
+## Highlights
+
+- **Fully on-device:** decoding, WebGL2 compositing, Whisper speech-to-text and WebCodecs encoding all run locally. There are no uploads and no account.
+- **One codebase, three targets:** an installable PWA, a signed Android app through Capacitor, and an embeddable web view for desktop hosts.
+- **Built to last:** projects live in IndexedDB with backup and recovery tooling, and Android updates install in place under a permanent signing key.
+- **Tested and documented:** unit tests run in CI before every deploy, and [technical documentation](docs/README.md) covers the architecture and each subsystem.
+
+**Stack:** React, TypeScript, Vite, Mediabunny (WebCodecs), WebGL2, Transformers.js (Whisper), Zustand, Immer, Capacitor.
 
 ## Install it on your phone
 
