@@ -1,6 +1,6 @@
 # Reelly?
 
-A full video editor for content creators that runs on your phone. Edit, caption and export without an account, automatic uploads, an app-added watermark or subscription. Creators can optionally add their own image watermark to a project. Everything, including speech-to-text and video encoding, happens on the device.
+A full video editor for content creators that runs on your phone. Edit, caption and export without an account, an app-added watermark or a subscription. Creators can optionally add their own image watermark to a project. Editing, including speech-to-text and video encoding, happens on the device.
 
 [![Deploy](https://github.com/ghuumi/reelforge/actions/workflows/deploy.yml/badge.svg)](https://github.com/ghuumi/reelforge/actions/workflows/deploy.yml)
 [![Android app](https://github.com/ghuumi/reelforge/actions/workflows/android.yml/badge.svg)](https://github.com/ghuumi/reelforge/actions/workflows/android.yml)
@@ -10,7 +10,7 @@ A full video editor for content creators that runs on your phone. Edit, caption 
 
 ## Highlights
 
-- **Fully on-device:** decoding, WebGL2 compositing, Whisper speech-to-text and WebCodecs encoding all run locally. There are no uploads and no account.
+- **Fully on-device:** decoding, WebGL2 compositing, Whisper speech-to-text and WebCodecs encoding all run locally. Azure uploads happen only when you start one or enable automatic cloud backups; no account is required for editing. See [Privacy](#privacy).
 - **One codebase, three targets:** an installable PWA, a signed Android app through Capacitor, and an embeddable web view for desktop hosts.
 - **Built to last:** projects live in IndexedDB with backup and recovery tooling, and Android updates install in place under a permanent signing key.
 - **Tested and documented:** unit tests run in CI before every deploy, and [technical documentation](docs/README.md) covers the architecture and each subsystem.
