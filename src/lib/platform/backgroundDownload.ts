@@ -141,6 +141,8 @@ export async function readBackgroundDownload(
       const next = await native.readChunk({ id: job.id, key: part.key, offset, length: READ_CHUNK });
       if (next.data) {
         const bytes = base64ToBytes(next.data);
+        // A chunk that reaches past the file means the bridge re-sent earlier bytes; stop rather than read on forever.
+        if (offset + bytes.byteLength > next.size) throw new Error('The downloaded file changed while it was being opened.');
         chunks.push(bytes);
         offset += bytes.byteLength;
         options.onProgress?.(finished + offset, overall || Math.max(0, next.size));

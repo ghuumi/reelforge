@@ -393,7 +393,7 @@ export function Studio() {
       const parts = await readBackgroundDownload(job, {
         signal: ctl.signal,
         onProgress: (read, total) => {
-          if (!ctl.signal.aborted) setBusy({ label: 'Opening the downloaded file', progress: total ? read / total : null, ctl, nativeJobId: job.id, finalizing: true });
+          if (!ctl.signal.aborted) setBusy({ label: 'Opening the downloaded file', progress: total ? clamp(read / total, 0, 1) : null, ctl, nativeJobId: job.id, finalizing: true });
         },
       });
       let blob: Blob | null = null;

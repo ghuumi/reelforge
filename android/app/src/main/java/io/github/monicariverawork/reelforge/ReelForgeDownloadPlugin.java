@@ -106,16 +106,18 @@ public final class ReelForgeDownloadPlugin extends Plugin {
     public void readChunk(PluginCall call) {
         String id = call.getString("id", "");
         String key = call.getString("key", "");
-        Long offset = call.getLong("offset", 0L);
+        // org.json parses integers below 2 GiB as Integer, which PluginCall#getLong would silently replace with 0.
+        Object rawOffset = call.getData().opt("offset");
         Integer length = call.getInt("length", 256 * 1024);
         execute(() -> {
             try {
+                if (!(rawOffset instanceof Number)) throw new IllegalArgumentException("A download offset is required.");
                 call.resolve(
                     JSObject.fromJSONObject(BackgroundDownloadTasks.readChunk(
                         getContext(),
                         id,
                         key,
-                        offset == null ? 0 : offset,
+                        ((Number) rawOffset).longValue(),
                         length == null ? 256 * 1024 : length
                     ))
                 );
