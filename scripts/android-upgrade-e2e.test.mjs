@@ -86,7 +86,13 @@ const dump = (...nodes) =>
 
 describe('the upgrade test’s screen reading', () => {
   // In run 50559273642 this dialog covered DocumentsUI for the whole 30 s the test waited for the picker.
-  it.each([`isn't`, 'isn’t', 'isn&apos;t'])('finds Wait on a "Pixel Launcher %s responding" dialog', (isnt) => {
+  it.each([
+    ["isn't", "isn't"],
+    ['isn’t', 'isn’t'],
+    ['isn&apos;t', "isn't"],
+    ['isn&#39;t', "isn't"],
+    ['isn&#x27;t', "isn't"],
+  ])('finds Wait on a "Pixel Launcher %s responding" dialog', (isnt, decodedIsnt) => {
     const title = `Pixel Launcher ${isnt} responding`;
     const xml = dump(
       node({ text: title, id: 'android:id/alertTitle', bounds: '[140,1012][940,1083]' }),
@@ -94,7 +100,10 @@ describe('the upgrade test’s screen reading', () => {
       node({ text: 'Wait', id: 'android:id/aerr_wait', bounds: '[77,1272][1003,1398]' }),
     );
 
-    expect(notRespondingWait(xml)).toEqual({ point: [540, 1335], title });
+    expect(notRespondingWait(xml)).toEqual({
+      point: [540, 1335],
+      title: `Pixel Launcher ${decodedIsnt} responding`,
+    });
   });
 
   it('finds the DocumentsUI button once the picker shows the ReelForge folder, with no dialog to answer', () => {

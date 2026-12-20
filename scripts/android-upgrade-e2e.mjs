@@ -393,8 +393,14 @@ function screenNodes(xml) {
   return (xml.match(/<node [^>]*>/g) ?? []).map(node => {
     const attribute = name => node.match(new RegExp(` ${name}="([^"]*)"`))?.[1] ?? '';
     const bounds = attribute('bounds').match(/^\[(\d+),(\d+)\]\[(\d+),(\d+)\]$/)?.slice(1).map(Number);
+    const text = attribute('text').replace(/&(?:#(\d+)|#x([0-9a-f]+)|amp|lt|gt|quot|apos);/gi,
+      (entity, decimal, hex) => {
+        if (decimal) return String.fromCodePoint(Number(decimal));
+        if (hex) return String.fromCodePoint(Number.parseInt(hex, 16));
+        return { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&apos;': "'" }[entity.toLowerCase()] ?? entity;
+      });
     return {
-      text: attribute('text'),
+      text,
       id: attribute('resource-id'),
       app: attribute('package'),
       enabled: attribute('enabled') === 'true',
