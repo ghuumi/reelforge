@@ -615,6 +615,14 @@ Existing desktop hosts can still register through `hostNetwork.ts`, which re-exp
   the shared URI. `nativeSave` writes under `Documents/ReelForge`, and
   `nativeSavedFileExists` reports whether a name there is taken so cloud downloads
   can pick `clip (2).mp4` instead of replacing an earlier file.
+- `readBackgroundDownload` reads a finished system download through
+  `ReelForgeDownload.readChunk` in 256 KiB steps at explicit byte offsets, and
+  throws if a chunk would reach past the size the plugin reported, so a bridge
+  that re-sends earlier bytes fails instead of reading forever. Android plugins
+  take numeric call arguments such as an offset from `call.getData().opt(...)`
+  and check for a `Number`: `PluginCall.getLong` only accepts a `Long`, while
+  JSON integers below 2 GiB arrive as `Integer`, so it silently returns its
+  default of 0.
 - Cloud downloads (`downloadAzureBlob`) stream in browsers into a `Blob` that is
   folded together every 8 MiB, so a large file is not held in the heap. The
   Android bridge returns a response as one base64 string, so there a file is

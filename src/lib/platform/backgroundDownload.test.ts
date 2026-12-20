@@ -9,6 +9,7 @@ const fake = vi.hoisted(() => ({
   jobs: [] as BackgroundDownloadJob[],
   chunks: [] as { offset: number; length: number }[],
   bytes: new Uint8Array([0, 1, 2, 3, 4, 5, 6]),
+  ignoreOffset: false,
 }));
 
 vi.mock('@capacitor/core', async (importOriginal) => ({
@@ -44,10 +45,13 @@ vi.mock('@capacitor/core', async (importOriginal) => ({
     discard: async () => undefined,
     readChunk: async ({ offset, length }: { offset: number; length: number }) => {
       fake.chunks.push({ offset, length });
-      const next = fake.bytes.slice(offset, offset + length);
+      if (fake.chunks.length > 50) throw new Error('The read loop never ended.');
+      // The Android plugin once read every chunk from 0: Capacitor's getLong ignores integer offsets.
+      const at = fake.ignoreOffset ? 0 : offset;
+      const next = fake.bytes.slice(at, at + length);
       let binary = '';
       for (const byte of next) binary += String.fromCharCode(byte);
-      return { data: btoa(binary), size: fake.bytes.length, mime: 'video/mp4', done: offset + next.length >= fake.bytes.length };
+      return { data: btoa(binary), size: fake.bytes.length, mime: 'video/mp4', done: at + next.length >= fake.bytes.length };
     },
   }),
 }));
@@ -89,6 +93,7 @@ beforeEach(() => {
   fake.jobs.length = 0;
   fake.chunks.length = 0;
   fake.bytes = new Uint8Array([0, 1, 2, 3, 4, 5, 6]);
+  fake.ignoreOffset = false;
 });
 
 describe('Android background downloads', () => {
@@ -112,6 +117,26 @@ describe('Android background downloads', () => {
     expect(new Uint8Array(await output.video.arrayBuffer())).toEqual(fake.bytes);
     expect(output.video.type).toBe('video/mp4');
     expect(fake.chunks).toEqual([{ offset: 0, length: 256 * 1024 }]);
+  });
+
+  it('reads a file larger than one chunk by advancing the offset', async () => {
+    fake.bytes = Uint8Array.from({ length: 600 * 1024 }, (_, index) => index % 251);
+    const progress: [number, number][] = [];
+    const output = await readBackgroundDownload(job(), { onProgress: (read, total) => progress.push([read, total]) });
+    expect(new Uint8Array(await output.video.arrayBuffer())).toEqual(fake.bytes);
+    expect(fake.chunks.map((chunk) => chunk.offset)).toEqual([0, 256 * 1024, 512 * 1024]);
+    expect(progress.every(([read, total]) => read <= total)).toBe(true);
+  });
+
+  it('fails instead of looping when the bridge keeps returning the start of the file', async () => {
+    fake.bytes = Uint8Array.from({ length: 600 * 1024 }, (_, index) => index % 251);
+    fake.ignoreOffset = true;
+    const progress: [number, number][] = [];
+    await expect(readBackgroundDownload(job(), { onProgress: (read, total) => progress.push([read, total]) })).rejects.toThrow(
+      'changed while it was being opened',
+    );
+    expect(fake.chunks).toHaveLength(3);
+    expect(progress.every(([read, total]) => read <= total)).toBe(true);
   });
 
   it('aborts before opening a native chunk', async () => {
