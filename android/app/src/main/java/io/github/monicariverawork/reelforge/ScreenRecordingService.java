@@ -7,8 +7,12 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.graphics.Bitmap;
+import android.graphics.PixelFormat;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
+import android.media.Image;
+import android.media.ImageReader;
 import android.media.MediaRecorder;
 import android.media.projection.MediaProjection;
 import android.media.projection.MediaProjectionManager;
@@ -21,6 +25,7 @@ import android.util.Log;
 import android.view.WindowManager;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.ServiceCompat;
+import java.io.FileOutputStream;
 import java.io.IOException;
 
 /**
@@ -34,11 +39,18 @@ public final class ScreenRecordingService extends Service {
     private static final String TAG = "ReelforgeScreenRecord";
     private static final String CHANNEL = "screen_recording";
     private static final int NOTIFICATION_ID = 8201;
+    private static final int READY_NOTIFICATION_ID = 8202;
+    private static final long SCREENSHOT_DELAY_MS = 5_000;
+    private static final long SCREENSHOT_TIMEOUT_MS = 5_000;
     private static volatile Listener listener;
     private static volatile boolean running;
+    private final Handler main = new Handler(Looper.getMainLooper());
     private MediaProjection projection;
     private VirtualDisplay display;
     private MediaRecorder recorder;
+    private ImageReader reader;
+    private boolean screenshot;
+    private boolean captured;
     private ScreenRecordingStore.Result pending;
     private boolean finishing;
 
@@ -75,6 +87,9 @@ public final class ScreenRecordingService extends Service {
         }
         try {
             pending = ScreenRecordingStore.pending(this);
+            screenshot = ScreenRecordingStore.screenshot(this);
+            captured = false;
+            finishing = false;
             startForegroundCapture();
             int resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0);
             Intent projectionData = projectionData(intent);
@@ -107,6 +122,78 @@ public final class ScreenRecordingService extends Service {
         windows.getDefaultDisplay().getRealMetrics(metrics);
         int width = metrics.widthPixels;
         int height = metrics.heightPixels;
+        if (screenshot) {
+            running = true;
+            Listener waiting = listener;
+            if (waiting != null) waiting.onStarted();
+            main.postDelayed(() -> takeScreenshot(width, height, metrics.densityDpi), SCREENSHOT_DELAY_MS);
+            return;
+        }
+        startRecorder(width, height, metrics.densityDpi);
+    }
+
+    private void takeScreenshot(int width, int height, int density) {
+        if (finishing || projection == null) return;
+        try {
+            reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2);
+            reader.setOnImageAvailableListener(source -> saveScreenshot(source, width, height), main);
+            display = projection.createVirtualDisplay(
+                "Reelly? screenshot",
+                width,
+                height,
+                density,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                reader.getSurface(),
+                null,
+                null
+            );
+            if (display == null) throw new IOException("Could not capture this screen.");
+            main.postDelayed(() -> finishRecording("The screenshot could not be taken. Try again."), SCREENSHOT_TIMEOUT_MS);
+        } catch (Exception error) {
+            Log.e(TAG, "Could not take a screenshot", error);
+            finishRecording("The screenshot could not be taken. Try again.");
+        }
+    }
+
+    private void saveScreenshot(ImageReader source, int width, int height) {
+        if (finishing || captured || pending == null) return;
+        try (Image image = source.acquireLatestImage()) {
+            if (image == null) return;
+            Image.Plane plane = image.getPlanes()[0];
+            // Rows can be padded past the screen width, so copy the full stride and then trim it.
+            Bitmap padded = Bitmap.createBitmap(plane.getRowStride() / plane.getPixelStride(), height, Bitmap.Config.ARGB_8888);
+            padded.copyPixelsFromBuffer(plane.getBuffer());
+            Bitmap picture = Bitmap.createBitmap(padded, 0, 0, width, height);
+            try (FileOutputStream output = new FileOutputStream(pending.file)) {
+                if (!picture.compress(Bitmap.CompressFormat.PNG, 100, output)) {
+                    throw new IOException("The screenshot could not be saved.");
+                }
+            }
+            captured = true;
+            finishRecording(null);
+            notifyScreenshotReady();
+        } catch (Exception error) {
+            Log.e(TAG, "Could not save a screenshot", error);
+            finishRecording("The screenshot could not be saved. Try again.");
+        }
+    }
+
+    private void notifyScreenshotReady() {
+        NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (manager == null) return;
+        manager.notify(
+            READY_NOTIFICATION_ID,
+            new NotificationCompat.Builder(this, CHANNEL)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle("Screenshot ready")
+                .setContentText("Tap to return to Reelly? and select an area.")
+                .setContentIntent(appIntent())
+                .setAutoCancel(true)
+                .build()
+        );
+    }
+
+    private void startRecorder(int width, int height, int density) throws IOException {
         double scale = Math.min(1d, 1080d / Math.max(width, height));
         width = even(Math.max(2, (int) Math.round(width * scale)));
         height = even(Math.max(2, (int) Math.round(height * scale)));
@@ -128,7 +215,7 @@ public final class ScreenRecordingService extends Service {
             "Reelly? screen recording",
             width,
             height,
-            metrics.densityDpi,
+            density,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
             recorder.getSurface(),
             null,
@@ -145,13 +232,15 @@ public final class ScreenRecordingService extends Service {
         createNotificationChannel();
         Notification notification = new NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("Recording screen")
-            .setContentText("Return to Reelly? or tap Stop to finish.")
+            .setContentTitle(screenshot ? "Taking a screenshot" : "Recording screen")
+            .setContentText(screenshot
+                ? "Open what you want to capture. It is taken in 5 seconds."
+                : "Return to Reelly? or tap Stop to finish.")
             .setContentIntent(appIntent())
             .setOngoing(true)
             .addAction(
                 android.R.drawable.ic_media_pause,
-                "Stop and use",
+                screenshot ? "Cancel" : "Stop and use",
                 stopIntent()
             )
             .build();
@@ -205,6 +294,7 @@ public final class ScreenRecordingService extends Service {
         finishing = true;
         running = false;
         String failure = suppliedFailure;
+        if (screenshot && !captured && failure == null) failure = "Screenshot cancelled.";
         try {
             if (recorder != null) {
                 try {
@@ -244,6 +334,7 @@ public final class ScreenRecordingService extends Service {
     }
 
     private void releaseCapture() {
+        main.removeCallbacksAndMessages(null);
         if (display != null) {
             try {
                 display.release();
@@ -251,6 +342,10 @@ public final class ScreenRecordingService extends Service {
                 Log.w(TAG, "Could not release recording display", error);
             }
             display = null;
+        }
+        if (reader != null) {
+            reader.close();
+            reader = null;
         }
         if (recorder != null) {
             try {

@@ -11,7 +11,9 @@ import {
   watchNativeScreenRecording,
   type NativeScreenRecordingResult,
 } from '../lib/platform/screenRecording';
+import { grabScreenFrame } from '../lib/platform/screenshot';
 import { toast } from '../state/editor/store';
+import { SnipSheet } from './SnipSheet';
 
 /** Lives above routes so a recording can continue while navigating inside Reelly?. */
 export function ScreenRecorder() {
@@ -21,6 +23,8 @@ export function ScreenRecorder() {
   const nativeRecording = useRef(false);
   const readingNative = useRef(false);
   const [recording, setRecording] = useState(false);
+  const [shooting, setShooting] = useState(false);
+  const [snip, setSnip] = useState<File | null>(null);
 
   useEffect(() => {
     let disposed = false;
@@ -45,10 +49,14 @@ export function ScreenRecorder() {
       nativeRecording.current = false;
       setRecording(false);
       try {
-        handoff(await readNativeScreenRecording(result));
+        const file = await readNativeScreenRecording(result);
+        if (!result.mime.startsWith('image/')) handoff(file);
+        else if (!disposed) setSnip(file);
       } catch (error) {
-        console.error('Could not open native screen recording', error);
-        toast('Could not open the screen recording. Return to AssetAndy and try again.', 'error');
+        console.error('Could not open native screen capture', error);
+        toast(result.mime.startsWith('image/')
+          ? 'Could not open the screenshot. Try again.'
+          : 'Could not open the screen recording. Return to AssetAndy and try again.', 'error');
       } finally {
         readingNative.current = false;
       }
@@ -61,17 +69,25 @@ export function ScreenRecorder() {
         if (disposed || starting.current || readingNative.current) return;
         nativeRecording.current = status.recording;
         setRecording(status.recording);
+        setShooting(!!status.screenshot);
         if (status.result) await finishNative(status.result);
       } catch (error) {
         console.error('Could not reconcile native screen recording', error);
       }
     };
 
-    const start = () => {
-      if (starting.current || readingNative.current || nativeRecording.current || recorder.current || cancelHandoff) return;
+    const start = (screenshot: boolean) => {
+      if (starting.current || readingNative.current || nativeRecording.current || recorder.current || cancelHandoff) {
+        if (screenshot && (nativeRecording.current || recorder.current)) toast('Stop the recording before taking a screenshot.', 'info');
+        return;
+      }
+      const label = screenshot ? 'Screenshot' : 'Screen recording';
+      const unavailable = screenshot
+        ? 'Screenshots are not available on this device. Use your device screenshot buttons instead.'
+        : 'Screen recording is not available on this device. Use your device screen recorder and import the file into AssetAndy.';
       if (nativeApp) {
         if (!canNativeScreenRecord()) {
-          toast('Screen recording is not available on this device. Use your device screen recorder and import the file into AssetAndy.', 'error');
+          toast(unavailable, 'error');
           return;
         }
         starting.current = true;
@@ -85,36 +101,45 @@ export function ScreenRecorder() {
           if (pending.recording) {
             nativeRecording.current = true;
             setRecording(true);
+            setShooting(!!pending.screenshot);
             return;
           }
-          await startNativeScreenRecording();
+          await startNativeScreenRecording({ screenshot });
           if (disposed) {
             await stopNativeScreenRecording();
             return;
           }
           nativeRecording.current = true;
           setRecording(true);
+          setShooting(screenshot);
+          if (screenshot) toast('Open what you want to capture. The screenshot is taken in 5 seconds.', 'info');
         })().catch((error: unknown) => {
           if (disposed) return;
           if (/cancel/i.test(String((error as Error)?.message ?? error))) {
-            toast('Screen recording was cancelled.', 'error');
+            toast(`${label} was cancelled.`, 'error');
           } else {
-            console.error('Could not start native screen recording', error);
-            toast('Could not start screen recording. Try again.', 'error');
+            console.error('Could not start native screen capture', error);
+            toast(`Could not start ${label.toLowerCase()}. Try again.`, 'error');
           }
         }).finally(() => { starting.current = false; });
         return;
       }
-      if (!navigator.mediaDevices?.getDisplayMedia || typeof MediaRecorder === 'undefined') {
-        toast('Screen recording is not available on this device. Use your device screen recorder and import the file into AssetAndy.', 'error');
+      if (!navigator.mediaDevices?.getDisplayMedia || (!screenshot && typeof MediaRecorder === 'undefined')) {
+        toast(unavailable, 'error');
         return;
       }
       starting.current = true;
-      void navigator.mediaDevices.getDisplayMedia({ video: true, audio: true }).then((capture) => {
+      void navigator.mediaDevices.getDisplayMedia({ video: true, audio: !screenshot }).then(async (capture) => {
         if (disposed) {
           capture.getTracks().forEach((track) => track.stop());
           return;
         }
+        if (screenshot) {
+          const file = await grabScreenFrame(capture);
+          if (!disposed) setSnip(file);
+          return;
+        }
+        setShooting(false);
         stream.current = capture;
         const chunks: Blob[] = [];
         const next = new MediaRecorder(capture);
@@ -150,11 +175,13 @@ export function ScreenRecorder() {
         if (error instanceof Error && error.name === 'NotAllowedError') {
           toast('Screen sharing was cancelled or not allowed.', 'error');
         } else {
-          console.error('Could not start screen recording', error);
-          toast('Could not start screen recording.', 'error');
+          console.error('Could not start screen capture', error);
+          toast(`Could not start ${label.toLowerCase()}.`, 'error');
         }
       }).finally(() => { starting.current = false; });
     };
+    const record = () => start(false);
+    const shoot = () => start(true);
     if (nativeApp && canNativeScreenRecord()) {
       void watchNativeScreenRecording({
         onComplete: (result) => { void finishNative(result); },
@@ -172,12 +199,14 @@ export function ScreenRecorder() {
       void syncNative();
       window.addEventListener('focus', syncNative);
     }
-    window.addEventListener('reelforgeRecordScreen', start);
+    window.addEventListener('reelforgeRecordScreen', record);
+    window.addEventListener('reelforgeScreenshot', shoot);
     return () => {
       disposed = true;
       cancelHandoff?.();
       void stopWatching?.();
-      window.removeEventListener('reelforgeRecordScreen', start);
+      window.removeEventListener('reelforgeRecordScreen', record);
+      window.removeEventListener('reelforgeScreenshot', shoot);
       window.removeEventListener('focus', syncNative);
       if (recorder.current) {
         recorder.current.onstop = null;
@@ -188,10 +217,11 @@ export function ScreenRecorder() {
     };
   }, []);
 
+  if (snip) return <SnipSheet image={snip} onClose={() => setSnip(null)} />;
   if (!recording) return null;
   return (
     <div className="screen-recording" role="status">
-      <span>Recording screen</span>
+      <span>{shooting ? 'Taking screenshot' : 'Recording screen'}</span>
       <button className="text-btn accent" onClick={() => {
         if (nativeRecording.current) {
           void stopNativeScreenRecording().catch((error: unknown) => {
@@ -199,7 +229,7 @@ export function ScreenRecorder() {
             toast('Could not stop screen recording. Try again.', 'error');
           });
         } else if (recorder.current?.state === 'recording') recorder.current.stop();
-      }}>Stop and use</button>
+      }}>{shooting ? 'Cancel' : 'Stop and use'}</button>
     </div>
   );
 }

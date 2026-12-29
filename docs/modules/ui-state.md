@@ -99,6 +99,10 @@ foreground `MediaProjection` service. The service keeps recording while another
 app is in view; its notification can stop capture, and a completed cache file is
 read through bounded bridge chunks before AssetAndy receives it.
 
+A `reelforgeScreenshot` event reuses the same owner: a browser grabs one frame,
+and the Android service waits 5 seconds and writes one PNG. Either result opens
+`SnipSheet` rather than AssetAndy.
+
 ## Stores and ownership
 
 ### `useEditor`

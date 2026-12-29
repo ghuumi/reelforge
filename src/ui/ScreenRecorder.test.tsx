@@ -37,6 +37,9 @@ vi.mock('react', async (original) => ({
   },
 }));
 vi.mock('../lib/navigation/route', () => ({ openStudioSource: vi.fn() }));
+const grabScreenFrame = vi.hoisted(() => vi.fn());
+vi.mock('../lib/platform/screenshot', () => ({ grabScreenFrame }));
+vi.mock('./SnipSheet', () => ({ SnipSheet: () => null }));
 vi.mock('../state/editor/store', () => ({ toast: vi.fn() }));
 vi.mock('../lib/platform/native', () => ({ isNative: () => harness.native }));
 vi.mock('../lib/platform/screenRecording', () => ({
@@ -142,6 +145,29 @@ it('stops capture immediately but keeps the export mounted until the sheet has c
   expect(openStudioSource).not.toHaveBeenCalled();
   window.dispatchEvent(new Event('popstate'));
   await vi.waitFor(() => expect(openStudioSource).toHaveBeenCalledOnce());
+});
+
+it('saves nothing to the studio from an Android screenshot and opens the snip tool instead', async () => {
+  harness.native = true;
+  vi.stubGlobal('navigator', {});
+  render();
+  window.dispatchEvent(new Event('reelforgeScreenshot'));
+  await vi.waitFor(() => expect(screen.start).toHaveBeenCalledWith({ screenshot: true }));
+  screen.complete?.({ id: 'shot-1', name: 'Screenshot.png', mime: 'image/png', size: 12 });
+  await vi.waitFor(() => expect((render() as ReactElement<{ image?: File }> | null)?.props.image?.type).toBe('image/png'));
+  expect(openStudioSource).not.toHaveBeenCalled();
+});
+
+it('takes a browser screenshot without audio and opens the snip tool', async () => {
+  const capture = { getTracks: () => [] };
+  const getDisplayMedia = vi.fn(async () => capture);
+  vi.stubGlobal('navigator', { mediaDevices: { getDisplayMedia } });
+  grabScreenFrame.mockResolvedValueOnce(new File(['png'], 'Screenshot.png', { type: 'image/png' }));
+  render();
+  window.dispatchEvent(new Event('reelforgeScreenshot'));
+  await vi.waitFor(() => expect((render() as ReactElement<{ image?: File }> | null)?.props.image?.name).toBe('Screenshot.png'));
+  expect(getDisplayMedia).toHaveBeenCalledWith({ video: true, audio: false });
+  expect(grabScreenFrame).toHaveBeenCalledWith(capture);
 });
 
 it('explains when screen capture is unavailable', () => {

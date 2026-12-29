@@ -1,0 +1,69 @@
+import { Download } from 'lucide-react';
+import { useEffect, useState, type PointerEvent } from 'react';
+import { FULL_CROP, type CropRect } from '../lib/editor/clip';
+import { captureFileName, cropScreenshot, selectionRect } from '../lib/platform/screenshot';
+import { downloadBlob } from '../lib/shared/util';
+import { toast } from '../state/editor/store';
+import { Sheet } from './shared/common';
+
+/** Snipping-tool step: drag over a screenshot to pick an area, then save it as a PNG. */
+export function SnipSheet({ image, onClose }: { image: Blob; onClose: () => void }) {
+  const [url, setUrl] = useState('');
+  const [rect, setRect] = useState<CropRect>(FULL_CROP);
+  const [start, setStart] = useState<{ x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    const next = URL.createObjectURL(image);
+    setUrl(next);
+    return () => URL.revokeObjectURL(next);
+  }, [image]);
+
+  const point = (e: PointerEvent<HTMLDivElement>) => {
+    const box = e.currentTarget.getBoundingClientRect();
+    return { x: (e.clientX - box.left) / box.width, y: (e.clientY - box.top) / box.height };
+  };
+
+  const save = async () => {
+    // A tap without a drag leaves nothing selected, so save the whole picture.
+    const area = rect.w < 0.01 || rect.h < 0.01 ? FULL_CROP : rect;
+    try {
+      const file = await cropScreenshot(image, area, captureFileName('Screenshot', 'png'));
+      downloadBlob(file, file.name);
+      onClose();
+    } catch (error) {
+      console.error('Could not save the screenshot', error);
+      toast('Could not save the screenshot. Try again.', 'error');
+    }
+  };
+
+  return (
+    <Sheet title="Snip screenshot" tall closeIcon="x" onClose={onClose}>
+      <p className="note">Drag over the area you want to keep.</p>
+      <div className="snip">
+        <div
+          className="snip-area"
+          onPointerDown={(e) => {
+            e.currentTarget.setPointerCapture(e.pointerId);
+            const at = point(e);
+            setStart(at);
+            setRect(selectionRect(at, at));
+          }}
+          onPointerMove={(e) => { if (start) setRect(selectionRect(start, point(e))); }}
+          onPointerUp={() => setStart(null)}
+          onPointerCancel={() => setStart(null)}
+        >
+          {url && <img src={url} alt="Screenshot" draggable={false} />}
+          <div
+            className="snip-selection"
+            style={{ left: `${rect.x * 100}%`, top: `${rect.y * 100}%`, width: `${rect.w * 100}%`, height: `${rect.h * 100}%` }}
+          />
+        </div>
+      </div>
+      <button className="secondary-btn block" onClick={() => setRect(FULL_CROP)}>Select everything</button>
+      <button className="primary-btn block" onClick={() => void save()}>
+        <Download size={18} aria-hidden />
+        Save screenshot
+      </button>
+    </Sheet>
+  );
+}

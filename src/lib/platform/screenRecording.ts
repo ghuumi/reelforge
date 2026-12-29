@@ -10,14 +10,16 @@ export interface NativeScreenRecordingResult {
 
 export interface NativeScreenRecordingState {
   recording: boolean;
+  /** The running capture is a delayed screenshot rather than a video. */
+  screenshot?: boolean;
   result: NativeScreenRecordingResult | null;
 }
 
 interface NativeScreenRecordingPlugin {
   requestNotifications(): Promise<{ granted: boolean }>;
-  start(): Promise<void>;
+  start(options: { screenshot: boolean }): Promise<void>;
   stop(): Promise<void>;
-  status(): Promise<{ recording: boolean; result?: unknown }>;
+  status(): Promise<{ recording: boolean; screenshot?: boolean; result?: unknown }>;
   readChunk(options: {
     id: string;
     offset: number;
@@ -41,11 +43,14 @@ const READ_CHUNK = 256 * 1024;
 export const canNativeScreenRecord = (): boolean =>
   Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
 
-/** Opens Android's one-time screen-capture consent and starts its foreground recording service. */
-export async function startNativeScreenRecording(): Promise<void> {
+/**
+ * Opens Android's one-time screen-capture consent and starts its foreground capture service. A
+ * screenshot is taken a few seconds later so another app can be brought into view first.
+ */
+export async function startNativeScreenRecording({ screenshot = false } = {}): Promise<void> {
   if (!canNativeScreenRecord()) throw new Error('Screen recording requires the Android app.');
   await native.requestNotifications();
-  await native.start();
+  await native.start({ screenshot });
 }
 
 /** Stops the current MediaProjection recording; completion arrives through the native listeners. */
@@ -81,6 +86,7 @@ export async function nativeScreenRecordingStatus(): Promise<NativeScreenRecordi
   const status = await native.status();
   return {
     recording: status.recording === true,
+    ...(status.screenshot === true ? { screenshot: true } : {}),
     result: validResult(status.result),
   };
 }
