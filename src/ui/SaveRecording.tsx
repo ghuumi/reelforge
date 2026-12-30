@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { convertRecording, RECORDING_FORMATS, type RecordingFormat } from '../engine/export/recording';
 import { ClipError } from '../engine/export/clip';
 import { captureFileName } from '../lib/platform/screenshot';
-import { isAbortError, throwIfAborted } from '../lib/shared/abort';
+import { isAbortError } from '../lib/shared/abort';
 import { downloadBlob, isNativeApp } from '../lib/shared/util';
 import { toast } from '../state/editor/store';
 import { loadPrefs, Progress, savePrefs, Segmented } from './shared/common';
@@ -33,22 +33,30 @@ export function SaveRecording({ recording }: { recording: Blob }) {
     setProgress(0);
     try {
       const name = captureFileName('Screen recording', format);
-      const file = await convertRecording(recording, format, name, { signal: ctl.signal, onProgress: setProgress });
-      throwIfAborted(ctl.signal);
-      if (isNativeApp()) {
-        const { nativeSave } = await import('../lib/platform/native');
-        const where = await nativeSave(file, file.name, {
-          signal: ctl.signal,
-          onProgress: (written) => setProgress(file.size ? written / file.size : 1),
-        });
-        toast(`Saved to ${where}`, 'success');
+      const { file, discard } = await convertRecording(recording, format, name, { signal: ctl.signal, onProgress: setProgress });
+      if (ctl.signal.aborted) {
+        await discard();
+      } else if (isNativeApp()) {
+        try {
+          const { nativeSave } = await import('../lib/platform/native');
+          const where = await nativeSave(file, file.name, {
+            signal: ctl.signal,
+            onProgress: (written) => setProgress(file.size ? written / file.size : 1),
+          });
+          toast(`Saved to ${where}`, 'success');
+        } finally {
+          await discard();
+        }
       } else {
+        // The browser may still be reading the file, so a later conversion sweeps it up instead.
         downloadBlob(file, file.name);
       }
     } catch (error) {
       if (!ctl.signal.aborted && !isAbortError(error)) {
         console.error('Could not save the screen recording', error);
-        toast(error instanceof ClipError ? error.message : 'Could not save the recording. Try the other format.', 'error');
+        const full = (error as Error)?.name === 'QuotaExceededError';
+        const message = full ? 'Not enough free space to save the recording.' : 'Could not save the recording. Try the other format.';
+        toast(error instanceof ClipError ? error.message : message, 'error');
       }
     } finally {
       if (job.current === ctl) {

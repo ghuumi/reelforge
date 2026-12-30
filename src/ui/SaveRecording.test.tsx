@@ -111,7 +111,8 @@ it('waits for nativeSave, keeps the operation busy, and rejects concurrent saves
   services.native = true;
   const file = new File(['video'], 'Screen recording.mp4', { type: 'video/mp4' });
   const nativeWrite = deferred<string>();
-  services.convertRecording.mockResolvedValueOnce(file);
+  const discard = vi.fn(async () => {});
+  services.convertRecording.mockResolvedValueOnce({ file, discard });
   services.nativeSave.mockReturnValueOnce(nativeWrite.promise);
 
   const recording = new Blob(['recording']);
@@ -129,35 +130,37 @@ it('waits for nativeSave, keeps the operation busy, and rejects concurrent saves
   expect(render(recording).some((node) => node.props.role === 'status')).toBe(true);
   expect(downloadBlob).not.toHaveBeenCalled();
   expect(toast).not.toHaveBeenCalled();
+  expect(discard).not.toHaveBeenCalled();
 
   nativeWrite.resolve('Videos');
   await vi.waitFor(() => expect(toast).toHaveBeenCalledWith('Saved to Videos', 'success'));
+  await vi.waitFor(() => expect(discard).toHaveBeenCalledOnce());
   expect(render(recording).some((node) => node.props.role === 'status')).toBe(false);
   expect(services.nativeSave).toHaveBeenCalledOnce();
 });
 
 it('suppresses a browser download when the recording changes during conversion', async () => {
-  const conversion = deferred<File>();
+  const conversion = deferred<{ file: File; discard: () => Promise<void> }>();
+  const discard = vi.fn(async () => {});
   services.convertRecording.mockReturnValueOnce(conversion.promise);
   const original = new Blob(['old recording']);
   saveButton(original)();
 
   render(new Blob(['new recording']));
-  conversion.resolve(new File(['video'], 'Screen recording.mp4', { type: 'video/mp4' }));
-  await vi.waitFor(() => expect(services.convertRecording).toHaveBeenCalledOnce());
-  await Promise.resolve();
+  conversion.resolve({ file: new File(['video'], 'Screen recording.mp4', { type: 'video/mp4' }), discard });
+  await vi.waitFor(() => expect(discard).toHaveBeenCalledOnce());
   expect(downloadBlob).not.toHaveBeenCalled();
 });
 
 it('suppresses a browser download when unmounted during conversion', async () => {
-  const conversion = deferred<File>();
+  const conversion = deferred<{ file: File; discard: () => Promise<void> }>();
+  const discard = vi.fn(async () => {});
   services.convertRecording.mockReturnValueOnce(conversion.promise);
   const recording = new Blob(['recording']);
   saveButton(recording)();
 
   cleanupEffects();
-  conversion.resolve(new File(['video'], 'Screen recording.mp4', { type: 'video/mp4' }));
-  await Promise.resolve();
-  await Promise.resolve();
+  conversion.resolve({ file: new File(['video'], 'Screen recording.mp4', { type: 'video/mp4' }), discard });
+  await vi.waitFor(() => expect(discard).toHaveBeenCalledOnce());
   expect(downloadBlob).not.toHaveBeenCalled();
 });
