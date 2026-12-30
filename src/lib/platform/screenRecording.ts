@@ -10,14 +10,16 @@ export interface NativeScreenRecordingResult {
 
 export interface NativeScreenRecordingState {
   recording: boolean;
+  /** The running capture is a delayed screenshot rather than a video. */
+  screenshot?: boolean;
   result: NativeScreenRecordingResult | null;
 }
 
 interface NativeScreenRecordingPlugin {
   requestNotifications(): Promise<{ granted: boolean }>;
-  start(): Promise<void>;
+  start(options: { screenshot: boolean }): Promise<void>;
   stop(): Promise<void>;
-  status(): Promise<{ recording: boolean; result?: unknown }>;
+  status(): Promise<{ recording: boolean; screenshot?: boolean; result?: unknown }>;
   readChunk(options: {
     id: string;
     offset: number;
@@ -41,11 +43,14 @@ const READ_CHUNK = 256 * 1024;
 export const canNativeScreenRecord = (): boolean =>
   Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
 
-/** Opens Android's one-time screen-capture consent and starts its foreground recording service. */
-export async function startNativeScreenRecording(): Promise<void> {
+/**
+ * Opens Android's one-time screen-capture consent and starts its foreground capture service. A
+ * screenshot is taken a few seconds later so another app can be brought into view first.
+ */
+export async function startNativeScreenRecording({ screenshot = false } = {}): Promise<void> {
   if (!canNativeScreenRecord()) throw new Error('Screen recording requires the Android app.');
   await native.requestNotifications();
-  await native.start();
+  await native.start({ screenshot });
 }
 
 /** Stops the current MediaProjection recording; completion arrives through the native listeners. */
@@ -81,6 +86,7 @@ export async function nativeScreenRecordingStatus(): Promise<NativeScreenRecordi
   const status = await native.status();
   return {
     recording: status.recording === true,
+    ...(status.screenshot === true ? { screenshot: true } : {}),
     result: validResult(status.result),
   };
 }
@@ -110,8 +116,8 @@ export async function watchNativeScreenRecording(options: {
 }
 
 /**
- * Reads a completed native recording through bounded bridge chunks and discards the private cache copy
- * only after the in-memory file has been reconstructed successfully.
+ * Reads a completed native capture through bounded bridge chunks. Videos are discarded after a
+ * successful read; screenshots stay available until the snip sheet explicitly discards them.
  */
 export async function readNativeScreenRecording(
   result: NativeScreenRecordingResult,
@@ -139,6 +145,14 @@ export async function readNativeScreenRecording(
     if (!next.data) throw new Error('The screen recording could not be read.');
   }
   const file = new File(chunks, result.name, { type: result.mime });
-  await native.discard({ id: result.id });
+  if (!result.mime.startsWith('image/')) await discardNativeScreenRecording(result);
   return file;
+}
+
+/** Removes a native capture after its screenshot has been saved or explicitly closed. */
+export async function discardNativeScreenRecording(
+  result: NativeScreenRecordingResult,
+): Promise<void> {
+  if (!canNativeScreenRecord()) return;
+  await native.discard({ id: result.id });
 }

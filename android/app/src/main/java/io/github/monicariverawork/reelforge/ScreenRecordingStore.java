@@ -13,10 +13,13 @@ final class ScreenRecordingStore {
     private static final String TAG = "ReelforgeScreenRecord";
     static final String MIME = "video/mp4";
     static final String NAME = "Screen recording.mp4";
+    static final String SCREENSHOT_MIME = "image/png";
+    static final String SCREENSHOT_NAME = "Screenshot.png";
     private static final String PREFS = "reelforge_screen_recording";
     private static final String ACTIVE = "active";
     private static final String COMPLETE = "complete";
     private static final String ID = "id";
+    private static final String SCREENSHOT = "screenshot";
 
     static final class Result {
         final String id;
@@ -34,25 +37,23 @@ final class ScreenRecordingStore {
         }
     }
 
-    static synchronized Result begin(Context context) throws IOException {
+    static synchronized Result begin(Context context, boolean screenshot) throws IOException {
         if (completed(context) != null) {
             throw new IOException("A screen recording is still waiting to be opened.");
         }
         if (active(context)) {
             throw new IllegalStateException("A screen recording is already running.");
         }
-        File root = root(context);
         String id = UUID.randomUUID().toString();
-        File file = new File(root, id + ".mp4");
         if (!preferences(context).edit()
             .putBoolean(ACTIVE, true)
             .putBoolean(COMPLETE, false)
+            .putBoolean(SCREENSHOT, screenshot)
             .putString(ID, id)
             .commit()) {
-            delete(file);
             throw new IOException("Could not reserve private storage for the screen recording.");
         }
-        return new Result(id, NAME, MIME, 0, file);
+        return result(context, id, 0, file(context, id));
     }
 
     static synchronized Result complete(Context context, String id) throws IOException {
@@ -70,11 +71,20 @@ final class ScreenRecordingStore {
             .commit()) {
             throw new IOException("Could not save the completed screen recording.");
         }
-        return new Result(id, NAME, MIME, file.length(), file);
+        return result(context, id, file.length(), file);
     }
 
     static synchronized boolean active(Context context) {
         return preferences(context).getBoolean(ACTIVE, false);
+    }
+
+    static synchronized boolean screenshot(Context context) {
+        return preferences(context).getBoolean(SCREENSHOT, false);
+    }
+
+    private static Result result(Context context, String id, long size, File file) {
+        boolean screenshot = screenshot(context);
+        return new Result(id, screenshot ? SCREENSHOT_NAME : NAME, screenshot ? SCREENSHOT_MIME : MIME, size, file);
     }
 
     static synchronized Result pending(Context context) throws IOException {
@@ -82,7 +92,7 @@ final class ScreenRecordingStore {
         if (!prefs.getBoolean(ACTIVE, false)) throw new IOException("No screen recording is active.");
         String id = prefs.getString(ID, "");
         File file = file(context, id);
-        return new Result(id, NAME, MIME, file.length(), file);
+        return result(context, id, file.length(), file);
     }
 
     static synchronized Result completed(Context context) {
@@ -92,7 +102,7 @@ final class ScreenRecordingStore {
         try {
             File file = file(context, id);
             if (file.isFile() && file.length() > 0) {
-                return new Result(id, NAME, MIME, file.length(), file);
+                return result(context, id, file.length(), file);
             }
         } catch (IOException error) {
             Log.w(TAG, "Discarding a stale screen recording entry", error);
@@ -147,7 +157,7 @@ final class ScreenRecordingStore {
     private static File file(Context context, String id) throws IOException {
         if (!id.matches("[0-9a-f-]{36}")) throw new FileNotFoundException("The screen recording id is invalid.");
         File root = root(context);
-        File target = new File(root, id + ".mp4").getCanonicalFile();
+        File target = new File(root, id + (screenshot(context) ? ".png" : ".mp4")).getCanonicalFile();
         if (!target.getPath().startsWith(root.getPath() + File.separator)) {
             throw new SecurityException("The screen recording path is outside private storage.");
         }

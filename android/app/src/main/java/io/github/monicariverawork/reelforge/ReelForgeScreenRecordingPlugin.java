@@ -95,7 +95,7 @@ public final class ReelForgeScreenRecordingPlugin extends Plugin implements Scre
         }
         pendingStart = call;
         try {
-            ScreenRecordingStore.begin(getContext());
+            ScreenRecordingStore.begin(getContext(), call.getBoolean("screenshot", false));
             Intent capture = new Intent(getContext(), ScreenRecordingService.class)
                 .setAction(ScreenRecordingService.ACTION_START)
                 .putExtra(ScreenRecordingService.EXTRA_RESULT_CODE, result.getResultCode())
@@ -131,6 +131,7 @@ public final class ReelForgeScreenRecordingPlugin extends Plugin implements Scre
         }
         JSObject result = new JSObject();
         result.put("recording", ScreenRecordingService.isRunning());
+        result.put("screenshot", ScreenRecordingService.isRunning() && ScreenRecordingStore.screenshot(getContext()));
         ScreenRecordingStore.Result completed = ScreenRecordingStore.completed(getContext());
         if (completed != null) result.put("result", result(completed));
         call.resolve(result);

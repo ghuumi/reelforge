@@ -17,6 +17,7 @@ import {
   Repeat,
   ScreenShare,
   Scissors,
+  ScissorsLineDashed,
   Search,
   Video,
   X,
@@ -57,6 +58,7 @@ import { BackgroundRemovalControls } from './shared/BackgroundRemovalControls';
 import { CameraSnippet } from './camera/CameraSnippet';
 import { loadPrefs, Progress, savePrefs, Segmented } from './shared/common';
 import { createLibraryFolder } from './library/folders';
+import { SaveRecording } from './SaveRecording';
 
 const PREFS_KEY = 'rf-studio';
 const basedEdition = import.meta.env.MODE !== 'experimental';
@@ -92,6 +94,7 @@ type Source =
       hasVideo: boolean;
       hasAudio: boolean;
       temporaryCloudFile?: boolean;
+      screenRecording?: boolean;
     };
 
 interface Busy {
@@ -211,7 +214,7 @@ export function Studio() {
   const openFile = async (
     blob: Blob,
     title: string,
-    { recorded, signal, ...extra }: { recorded?: { cutout: boolean }; signal?: AbortSignal; temporaryCloudFile?: boolean } = {},
+    { recorded, signal, ...extra }: { recorded?: { cutout: boolean }; signal?: AbortSignal; temporaryCloudFile?: boolean; screenRecording?: boolean } = {},
   ) => {
     try {
       const type = fileMime(blob.type, title);
@@ -268,6 +271,7 @@ export function Studio() {
         signal: ctl.signal,
         temporaryCloudFile: from === 'cloud',
         recorded: from === 'screen' ? { cutout: false } : undefined,
+        screenRecording: from === 'screen',
       }).then(() => {
         setBusy((current) => (current?.ctl === ctl ? null : current));
       });
@@ -285,7 +289,7 @@ export function Studio() {
     // The picker has to open synchronously inside the tap.
     void pickFiles(basedEdition ? 'video/*' : 'video/*,audio/*,image/*', false).then((files) => {
       const f = files[0];
-      if (f) void openFile(f, f.name);
+      if (f) void openFile(f, f.name, { screenRecording: basedEdition });
     });
   };
 
@@ -505,6 +509,9 @@ export function Studio() {
         <button className="icon-btn" aria-label="Record screen" title="Record screen" disabled={!!busy} onClick={() => window.dispatchEvent(new Event('reelforgeRecordScreen'))}>
           <ScreenShare size={22} />
         </button>
+        <button className="icon-btn" aria-label="Take screenshot" title="Take screenshot" disabled={!!busy} onClick={() => window.dispatchEvent(new Event('reelforgeScreenshot'))}>
+          <ScissorsLineDashed size={22} />
+        </button>
         {basedEdition && source && (
           <button className="icon-btn" aria-label="Import a screen recording" disabled={!!busy} onClick={fromDevice}>
             <FolderOpen size={22} />
@@ -602,6 +609,8 @@ export function Studio() {
           </div>
 
           {source.type === 'file' && source.temporaryCloudFile && <p className="note">Temporary cloud source. Only extracts you save are kept.</p>}
+
+          {source.type === 'file' && source.screenRecording && source.assetKind === 'video' && <SaveRecording recording={source.blob} />}
 
           {!basedEdition && !staticImage && (
             <>
@@ -834,6 +843,10 @@ export function Studio() {
               <button className="primary-btn" onClick={() => window.dispatchEvent(new Event('reelforgeRecordScreen'))}>
                 <ScreenShare size={18} aria-hidden />
                 Record screen
+              </button>
+              <button className="secondary-btn" onClick={() => window.dispatchEvent(new Event('reelforgeScreenshot'))}>
+                <ScissorsLineDashed size={18} aria-hidden />
+                Take screenshot
               </button>
               <button className="secondary-btn" onClick={fromDevice}>
                 <FolderOpen size={18} aria-hidden />

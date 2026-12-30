@@ -99,6 +99,16 @@ foreground `MediaProjection` service. The service keeps recording while another
 app is in view; its notification can stop capture, and a completed cache file is
 read through bounded bridge chunks before AssetAndy receives it.
 
+A `reelforgeScreenshot` event reuses the same owner: a browser grabs one frame,
+and the Android service waits 5 seconds and writes one PNG. Either result opens
+`SnipSheet` rather than AssetAndy. Android measures the screen after the delay
+and encodes the PNG off the UI thread. Its private screenshot remains available
+until the snip is saved or dismissed, allowing recovery after process recreation.
+The snip can be selected by dragging or with labeled percentage inputs; only
+a zero-area selection falls back to the whole image. `SaveRecording` keeps its
+cancellable job active through both conversion and the Android filesystem write.
+On Android the snip sheet stays open until its PNG has been saved successfully.
+
 ## Stores and ownership
 
 ### `useEditor`
