@@ -363,7 +363,7 @@ export function Home() {
           <Scissors size={26} aria-hidden />
           <span>
             <b>AssetAndy</b>
-            <small>{ExperimentalButton ? 'Find and clip assets' : 'Collect assets with screen recording'}</small>
+            <small>{ExperimentalButton ? 'Find and clip assets' : 'Save full screen recordings'}</small>
           </span>
         </button>
         <button className="new-project alt wide" onClick={openCloud}>

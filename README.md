@@ -70,11 +70,11 @@ In the camera, apply a look before or during a take. The recording includes the 
 
 ## AssetAndy
 
-Tap **AssetAndy** on the home screen to collect and clip assets. Public builds use screen recordings: record a tab, window or screen in a supported browser, or use Android's in-app screen recorder, then mark the moments you want to save. The floating **Stop and use** button stops recording and opens it in AssetAndy; Android also provides a stop action in its recording notification.
+Tap **AssetAndy** on the home screen to collect screen recordings. The Based Edition records a tab, window or screen in a supported browser, or uses Android's in-app screen recorder, then saves the full recording to the library. The floating **Stop and use** button stops recording and opens it in AssetAndy; Android also provides a stop action in its recording notification.
 
 If in-app screen recording is unavailable, use your device's screen recorder and choose **Import a screen recording**. To open another recording, tap the folder button in the AssetAndy header. The picker accepts video files only. Screen recordings can contain sensitive or third-party material; only record content you own or have permission to use. Screen recording does not change the permissions or terms that apply to the material.
 
-Play the recording and tap **Now** to mark the start and end, or enter the times. Choose a crop shape, name the clip, select a folder and save it to your library. Reelly? Experimental has the same local clipping flow plus the experimental app's YouTube search and playback tools.
+In the Based Edition, name the recording, select a folder and save the complete video to the Clips library. The Experimental build keeps local clipping tools, including time ranges, crop and background removal.
 
 Saved clips appear under **Clips** on the home screen. There you can make folders, filter by video or audio, search, play, share, save to the device (Documents/ReelForge in the Android app), rename, move, delete, or open a clip in a new editing project. While you edit, the same clips are in **My clips** (see below).
 
@@ -186,7 +186,7 @@ Good to know:
 
 ## Experimental features
 
-Features that are still being tried live in the **Experimental features** section, [`src/experimental`](src/experimental). Only a separate Android app, **Reelly? Experimental**, contains them. The website and the public `ReelForge.apk` don't: their builds stop if any experimental code would end up in them. Every feature in the section is built from this repository. YouTube search, details and playback remain available for reference, but AssetAndy saves only local files, screen recordings, camera snippets and cloud imports.
+Features that are still being tried live in the **Experimental features** section, [`src/experimental`](src/experimental). Only a separate Android app, **Reelly? Experimental**, contains them. The website and the public `ReelForge.apk` don't: their builds stop if any experimental code would end up in them. Every feature in the section is built from this repository. The Experimental AssetAndy can clip local files, screen recordings, camera snippets and cloud imports, while the Based Edition saves complete screen recordings only.
 
 - **Get the app:** sign in to your website's admin section and tap **Download** under **Reelly? experimental**. It installs next to Reelly? with its own active IndexedDB and package-owned recovery directory. Transfer projects between the apps with a saved, shared or cloud backup; Android does not grant their `Directory.Documents` snapshots automatic cross-package access. Each new build keeps the established Experimental package so it installs over the one before it.
 - **See what's in it:** tap the flask at the top of its home screen.

@@ -59,7 +59,7 @@ import { loadPrefs, Progress, savePrefs, Segmented } from './shared/common';
 import { createLibraryFolder } from './library/folders';
 
 const PREFS_KEY = 'rf-studio';
-const recordingOnly = import.meta.env.MODE !== 'experimental';
+const basedEdition = import.meta.env.MODE !== 'experimental';
 /** First guess for the clip length, in seconds. */
 
 interface Prefs {
@@ -101,8 +101,8 @@ interface Busy {
 }
 
 /**
- * Coordinates local source discovery, crop/range controls and library saving. Source
- * replacement revokes old object URLs, and saved preferences survive visits.
+ * Coordinates local source discovery and library saving. The Based Edition keeps full
+ * recordings, while Experimental can crop and clip local/cloud sources.
  */
 export function Studio() {
   const [query, setQuery] = useState('');
@@ -256,7 +256,7 @@ export function Studio() {
       const incoming = takeStudioSource();
       if (!incoming) return;
       const { file, from } = incoming;
-      if (recordingOnly && from !== 'screen') {
+      if (basedEdition && from !== 'screen') {
         toast('AssetAndy accepts screen recordings only. Import a recording from your device.', 'info');
         return;
       }
@@ -283,7 +283,7 @@ export function Studio() {
   /** Opens a local video/audio picker synchronously from the user gesture. */
   const fromDevice = () => {
     // The picker has to open synchronously inside the tap.
-    void pickFiles(recordingOnly ? 'video/*' : 'video/*,audio/*,image/*', false).then((files) => {
+    void pickFiles(basedEdition ? 'video/*' : 'video/*,audio/*,image/*', false).then((files) => {
       const f = files[0];
       if (f) void openFile(f, f.name);
     });
@@ -370,17 +370,18 @@ export function Studio() {
   /** Builds the source/time-stamped filename suggested for a valid save range. */
   const defaultName = () => {
     if (!source) return '';
+    if (basedEdition) return safeFileName(source.title, 'Recording');
     if (source.type === 'file' && source.assetKind === 'image') return safeFileName(source.title, source.imageKind === 'gif' ? 'GIF' : 'Image');
     if (!check?.ok) return '';
     return `${safeFileName(source.title, 'Clip')} ${timeStamp(check.start)}-${timeStamp(check.end)}`;
   };
 
   /**
-   * Encodes the checked time range and optional crop, creates poster/metadata, stores
-   * a unique library record, and exposes quota/encoding failures without losing input.
+   * Saves full recordings in the Based Edition or encodes the checked range and crop
+   * in Experimental, then stores a reusable library record.
    */
   const save = async () => {
-    if (source?.type !== 'file' || busy || (source.assetKind !== 'image' && !check?.ok)) return;
+    if (source?.type !== 'file' || busy || (!basedEdition && source.assetKind !== 'image' && !check?.ok)) return;
     const range = check?.ok ? check : null;
     const staticImage = source.assetKind === 'image';
     const ctl = new AbortController();
@@ -394,7 +395,17 @@ export function Studio() {
       const clipName = safeFileName(name.trim() || defaultName(), 'Clip');
       const captureTime = Math.max(0, Math.min(playerRef.current?.time() ?? range?.start ?? 0, Math.max(0, source.duration - 0.01)));
       let res;
-      if (staticImage) {
+      if (basedEdition) {
+        const extension = videoExtension(source.mime);
+        const file = new File([source.blob], `${clipName}.${extension}`, { type: source.mime });
+        res = {
+          file,
+          width: source.width,
+          height: source.height,
+          duration: source.duration,
+          poster: await posterFrame(file, Math.min(0.5, source.duration / 2)),
+        };
+      } else if (staticImage) {
         const extension = source.imageKind === 'gif' ? 'gif' : imageExtension(source.mime);
         const file = new File([source.blob], `${clipName}.${extension}`, { type: source.mime });
         res = { file, width: source.width, height: source.height, duration: 0, poster: await imagePoster(source.blob) };
@@ -429,13 +440,13 @@ export function Studio() {
       if (ctl.signal.aborted) return;
       const taken = (await listClips()).map((c) => c.meta.name);
       const finalName = uniqueName(clipName, taken);
-      const itemStart = staticImage ? 0 : effectiveKind === 'image' ? captureTime : range!.start;
-      const itemEnd = staticImage || effectiveKind === 'image' ? itemStart : range!.end;
+      const itemStart = basedEdition || staticImage ? 0 : effectiveKind === 'image' ? captureTime : range!.start;
+      const itemEnd = basedEdition ? source.duration : staticImage || effectiveKind === 'image' ? itemStart : range!.end;
       await putClip({
         meta: {
           id: uid('c_'),
           name: finalName,
-          kind: effectiveKind,
+          kind: basedEdition ? 'video' : effectiveKind,
           mime: res.file.type,
           fileName: res.file.name,
           size: res.file.size,
@@ -444,7 +455,7 @@ export function Studio() {
           height: res.height,
           folderId: folders.some((folder) => folder.id === selectedFolderId) ? selectedFolderId : null,
           source: source.title,
-          backgroundRemoval: effectiveKind === 'video' && hasBackgroundRemoval(backgroundRemoval) ? { ...backgroundRemoval } : undefined,
+          backgroundRemoval: !basedEdition && effectiveKind === 'video' && hasBackgroundRemoval(backgroundRemoval) ? { ...backgroundRemoval } : undefined,
           start: itemStart,
           end: itemEnd,
           createdAt: Date.now(),
@@ -453,7 +464,7 @@ export function Studio() {
         poster: res.poster,
       });
       void requestPersistence();
-      setSaved({ name: finalName, size: res.file.size, kind: effectiveKind });
+      setSaved({ name: finalName, size: res.file.size, kind: basedEdition ? 'video' : effectiveKind });
       setName('');
       haptic('medium');
     } catch (err) {
@@ -472,7 +483,9 @@ export function Studio() {
 
   const fieldError = check && !check.ok ? check : null;
   const staticImage = source?.type === 'file' && source.assetKind === 'image';
-  const captureKinds: LibraryAssetKind[] = staticImage
+  const captureKinds: LibraryAssetKind[] = basedEdition
+    ? []
+    : staticImage
     ? []
     : source?.type === 'file'
       ? source.hasVideo
@@ -492,12 +505,12 @@ export function Studio() {
         <button className="icon-btn" aria-label="Record screen" title="Record screen" disabled={!!busy} onClick={() => window.dispatchEvent(new Event('reelforgeRecordScreen'))}>
           <ScreenShare size={22} />
         </button>
-        {recordingOnly && source && (
+        {basedEdition && source && (
           <button className="icon-btn" aria-label="Import a screen recording" disabled={!!busy} onClick={fromDevice}>
             <FolderOpen size={22} />
           </button>
         )}
-        {!recordingOnly && (
+        {!basedEdition && (
           <>
             <button className="icon-btn" aria-label="Browse for assets" disabled={!!busy} onClick={() => {
               if (!isNative()) {
@@ -527,7 +540,7 @@ export function Studio() {
         void openFile(blob, 'Camera snippet', { recorded: { cutout } });
       }} />}
 
-      {!recordingOnly && <form className="studio-search" role="search" onSubmit={(e) => void submit(e)}>
+      {!basedEdition && <form className="studio-search" role="search" onSubmit={(e) => void submit(e)}>
         <Search size={18} aria-hidden />
         <input
           className="input"
@@ -590,7 +603,7 @@ export function Studio() {
 
           {source.type === 'file' && source.temporaryCloudFile && <p className="note">Temporary cloud source. Only extracts you save are kept.</p>}
 
-          {!staticImage && (
+          {!basedEdition && !staticImage && (
             <>
               <div className="time-fields">
                 {(['start', 'end'] as const).map((field) => (
@@ -645,7 +658,7 @@ export function Studio() {
             </>
           )}
 
-          {source.type === 'file' && captureKinds.length > 1 && (
+          {!basedEdition && source.type === 'file' && captureKinds.length > 1 && (
             <Segmented
               label="Save as"
               value={effectiveKind}
@@ -657,7 +670,7 @@ export function Studio() {
             />
           )}
 
-          {source.type === 'file' && !staticImage && effectiveKind !== 'audio' && (
+          {!basedEdition && source.type === 'file' && !staticImage && effectiveKind !== 'audio' && (
             <>
               <h3 className="section-title">
                 <CropIcon size={14} aria-hidden /> Crop
@@ -729,9 +742,9 @@ export function Studio() {
                   <option value="__new">New folder…</option>
                 </select>
               </label>
-              <button className="primary-btn block" disabled={!!busy || (!staticImage && !check?.ok)} onClick={() => void save()}>
+              <button className="primary-btn block" disabled={!!busy || (!basedEdition && !staticImage && !check?.ok)} onClick={() => void save()}>
                 {effectiveKind === 'audio' ? <Music size={20} aria-hidden /> : effectiveKind === 'image' || effectiveKind === 'gif' ? <ImageIcon size={20} aria-hidden /> : <Scissors size={20} aria-hidden />}
-                {saveCaptureLabel(effectiveKind, !!staticImage)}
+                {basedEdition ? 'Save full recording' : saveCaptureLabel(effectiveKind, !!staticImage)}
               </button>
             </>
           ) : (
@@ -781,12 +794,12 @@ export function Studio() {
         </div>
       )}
 
-      {!recordingOnly && searching && (
+      {!basedEdition && searching && (
         <p className="note" role="status">
           Searching…
         </p>
       )}
-      {!recordingOnly && results && !searching && (
+      {!basedEdition && results && !searching && (
         <section aria-label="Search results">
           {results.length === 0 ? (
             <p className="note">No videos found.</p>
@@ -814,10 +827,10 @@ export function Studio() {
       {!source && !results && !busy && (
         <div className="empty">
           <Scissors size={32} aria-hidden />
-          {recordingOnly ? (
+          {basedEdition ? (
             <>
               <b>Collect an asset</b>
-              <span>Record your screen to capture a video, then mark the moments you want to save. Only record material you own or have permission to use.</span>
+              <span>Record your screen to capture a video, then save the full recording to your library. Only record material you own or have permission to use.</span>
               <button className="primary-btn" onClick={() => window.dispatchEvent(new Event('reelforgeRecordScreen'))}>
                 <ScreenShare size={18} aria-hidden />
                 Record screen
@@ -868,6 +881,14 @@ function imageExtension(mime: string): string {
   if (subtype === 'svg+xml') return 'svg';
   if (['png', 'webp', 'avif', 'heic', 'heif', 'bmp'].includes(subtype ?? '')) return subtype!;
   return 'jpg';
+}
+
+function videoExtension(mime: string): string {
+  if (mime.includes('webm')) return 'webm';
+  if (mime.includes('quicktime')) return 'mov';
+  if (mime.includes('matroska')) return 'mkv';
+  if (mime.includes('mpeg') || mime.includes('m4v')) return 'mp4';
+  return 'mp4';
 }
 
 function fileMime(type: string, name: string): string {

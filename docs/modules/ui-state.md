@@ -336,8 +336,9 @@ can advance the queue and resolve its promise. Cancel returns
   microphone permission and a meter context, then records from the playhead,
   optionally plays the muted/unmuted preview, downmixes to WAV, and imports a
   voice item. Cleanup restores audio session, tracks, context, and preview mute.
-- **Studio** probes local sources, keeps a range/crop/background-removal model,
-  and encodes the selected range into the reusable clip library. Its
+- **Studio** saves full screen recordings to the reusable clip library in the
+  Based Edition. Experimental additionally probes local sources, keeps a
+  range/crop/background-removal model, and encodes selected ranges. Its
   YouTube iframe only accepts messages from the expected YouTube origin and
   matching content window; local players expose the same pause/time/range
   imperative contract.
