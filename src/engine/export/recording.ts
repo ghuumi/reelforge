@@ -41,6 +41,7 @@ export interface SavedRecording {
 
 /** A private on-disk file to convert into, so a long recording never has to fit in memory. */
 async function tempFile(format: RecordingFormat) {
+  if (typeof navigator.storage?.getDirectory !== 'function') return null;
   try {
     const root = await navigator.storage.getDirectory();
     const dir = await root.getDirectoryHandle(TEMP_DIR, { create: true });
@@ -67,8 +68,9 @@ async function tempFile(format: RecordingFormat) {
       await remove();
       throw error;
     }
-  } catch {
-    return null; // No private file storage here, such as in some private windows.
+  } catch (error) {
+    if (error instanceof DOMException && (error.name === 'SecurityError' || error.name === 'NotSupportedError')) return null;
+    throw error;
   }
 }
 
