@@ -111,10 +111,10 @@ describe('Android data origin', () => {
 
   // Updating keeps the retired downloader's jobs and files, and no screen is left that could cancel them.
   it('cleans up after the retired background downloader', () => {
-    expect(read(`${JAVA_DIR}/MainActivity.java`)).toContain('LegacyDownloadCleanup.run(app)');
-    const cleanup = read(`${JAVA_DIR}/LegacyDownloadCleanup.java`);
-    expect(cleanup).toContain('PREFS = "reelforge_downloads"');
-    expect(cleanup).toContain('manager.remove(downloadId)');
+    expect(read(`${JAVA_DIR}/MainActivity.java`)).toContain('LegacyBackgroundDownloadMigration.run(app)');
+    const cleanup = read(`${JAVA_DIR}/LegacyBackgroundDownloadMigration.java`);
+    expect(cleanup).toContain('PREFERENCES = "reelforge_downloads"');
+    expect(cleanup).toContain('downloads.remove(ids)');
   });
 
   it('routes Android Back and opens app settings for the installed package', () => {

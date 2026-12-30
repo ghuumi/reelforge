@@ -22,7 +22,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(ReelForgeScreenRecordingPlugin.class);
         super.onCreate(savedInstanceState);
         Context app = getApplicationContext();
-        new Thread(() -> LegacyDownloadCleanup.run(app)).start();
+        new Thread(() -> LegacyBackgroundDownloadMigration.run(app)).start();
         if (bridge != null) {
             getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
                 @Override
