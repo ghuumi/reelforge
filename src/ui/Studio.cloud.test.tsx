@@ -5,6 +5,7 @@ import { listClips, putClip } from '../lib/db';
 import { pickFiles } from '../lib/platform/device';
 import { probe } from '../lib/media';
 import { takeStudioSource } from '../lib/navigation/route';
+import { SaveRecording } from './SaveRecording';
 import { Studio } from './Studio';
 
 const harness = vi.hoisted(() => ({ slots: [] as unknown[], cursor: 0, effects: [] as (() => void)[], native: false }));
@@ -103,6 +104,17 @@ it.each([false, true])('offers the screen recording action on native: %s', (nati
   expect(start).toHaveBeenCalledOnce();
 });
 
+it.each([false, true])('offers screenshots on native: %s', (native) => {
+  harness.native = native;
+  const capture = vi.fn();
+  window.addEventListener('reelforgeScreenshot', capture);
+  render();
+  const button = find((node) => node.props['aria-label'] === 'Take screenshot');
+  expect(button.disabled).toBe(false);
+  button.onClick!();
+  expect(capture).toHaveBeenCalledOnce();
+});
+
 it('offers only screen-recording collection in public AssetAndy', () => {
   render();
   expect(nodes.some((node) => node.type === 'form')).toBe(false);
@@ -140,6 +152,7 @@ it('saves the full screen recording to the library without clipping controls and
   });
   expect(nodes.some((node) => node.props['aria-label'] === 'Start time, hours minutes seconds')).toBe(false);
   expect(nodes.some((node) => node.props['aria-label'] === 'Crop shape')).toBe(false);
+  expect(nodes.some((node) => node.type === SaveRecording)).toBe(true);
 
   find((node) => node.type === 'button' && Children.toArray(node.props.children).includes('Save full recording')).onClick!();
   await vi.waitFor(() => expect(putClip).toHaveBeenCalledOnce());
@@ -166,4 +179,5 @@ it('saves the full screen recording to the library without clipping controls and
     render();
     find((node) => node.type === 'b' && node.props.children === 'Second recording');
   });
+  expect(nodes.some((node) => node.type === SaveRecording)).toBe(true);
 });
