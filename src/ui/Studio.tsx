@@ -33,6 +33,7 @@ import {
   cropForAspect,
   FULL_CROP,
   isFullCrop,
+  looksLikeLink,
   moveCrop,
   parseYouTubeId,
   parseYouTubeStart,
@@ -307,7 +308,7 @@ export function Studio() {
       openYouTube({ id, title: 'YouTube video', channel: '', duration: 0 }, parseYouTubeStart(q));
       return;
     }
-    if (/^https?:\/\//i.test(q) || /^[\w-]+(?:\.[\w-]+)+\//.test(q)) {
+    if (/^https?:\/\//i.test(q) || looksLikeLink(q)) {
       setError('That link isn’t a YouTube video. Paste a YouTube link, or choose a file from this device.');
       return;
     }

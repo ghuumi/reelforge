@@ -47,7 +47,7 @@ describes how those contracts cooperate.
 - **`editor/clip.ts`** — `MIN_CLIP`, `RangeCheck`/`checkClipRange`,
   `CropRect`/`CropAspect`, `FULL_CROP`, `CROP_ASPECTS`, `aspectRatio`,
   `cropForAspect`, `moveCrop`, `resizeCrop`, `isFullCrop`, `cropPixels`,
-  `parseYouTubeId`, `parseYouTubeStart`,
+  `parseYouTubeId`, `parseYouTubeStart`, `looksLikeLink`,
   `KindFilter`, `FolderFilter`, `filterClips`, `uniqueName`, `clipSourceRange`,
   `timeStamp`.
   All operations are pure; network and encoding happen elsewhere.

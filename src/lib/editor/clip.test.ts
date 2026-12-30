@@ -7,6 +7,7 @@ import {
   cropPixels,
   filterClips,
   isFullCrop,
+  looksLikeLink,
   moveCrop,
   parseYouTubeId,
   parseYouTubeStart,
@@ -130,6 +131,11 @@ describe('links', () => {
     expect(parseYouTubeStart('https://youtube.com/watch?v=dQw4w9WgXcQ')).toBe(0);
   });
 
+  it('tells a link pasted without https:// from a search', () => {
+    for (const s of ['example.com/a/b', 'www.example.com/reel/abc/', ' example.com:8080/x?y=1 ']) expect(looksLikeLink(s)).toBe(true);
+    for (const s of ['cats', 'cats and dogs', 'example.com', 'a/b', 'v1.2/x', '192.168.0.1/x', 'localhost:8080/x', 'AC/DC live', 'example.com/a b', ''])
+      expect(looksLikeLink(s)).toBe(false);
+  });
 });
 
 describe('library', () => {

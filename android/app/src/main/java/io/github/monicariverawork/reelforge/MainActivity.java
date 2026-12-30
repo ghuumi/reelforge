@@ -1,5 +1,6 @@
 package io.github.monicariverawork.reelforge;
 
+import android.content.Context;
 import android.os.Bundle;
 import androidx.activity.OnBackPressedCallback;
 import com.getcapacitor.BridgeActivity;
@@ -20,6 +21,8 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(ReelForgeFolderPlugin.class);
         registerPlugin(ReelForgeScreenRecordingPlugin.class);
         super.onCreate(savedInstanceState);
+        Context app = getApplicationContext();
+        new Thread(() -> LegacyDownloadCleanup.run(app)).start();
         if (bridge != null) {
             getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
                 @Override

@@ -109,6 +109,14 @@ describe('Android data origin', () => {
     expect(activity).toContain('registerPlugin(ReelForgeLibraryPlugin.class)');
   });
 
+  // Updating keeps the retired downloader's jobs and files, and no screen is left that could cancel them.
+  it('cleans up after the retired background downloader', () => {
+    expect(read(`${JAVA_DIR}/MainActivity.java`)).toContain('LegacyDownloadCleanup.run(app)');
+    const cleanup = read(`${JAVA_DIR}/LegacyDownloadCleanup.java`);
+    expect(cleanup).toContain('PREFS = "reelforge_downloads"');
+    expect(cleanup).toContain('manager.remove(downloadId)');
+  });
+
   it('routes Android Back and opens app settings for the installed package', () => {
     const activity = read(`${JAVA_DIR}/MainActivity.java`);
     const system = read(`${JAVA_DIR}/ReelForgeSystemPlugin.java`);

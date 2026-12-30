@@ -413,6 +413,8 @@ Android's `MainActivity` is a `BridgeActivity` with no separate native editor. T
 origin, package ID and app build variants are treated as persistence invariants:
 changing the origin would isolate old IndexedDB data, and changing the package
 identity would prevent in-place APK updates.
+Because updates keep app data, `LegacyDownloadCleanup` runs at launch to cancel the
+retired background downloader's jobs and remove their files and preferences.
 
 ## Privacy and failure boundaries
 
