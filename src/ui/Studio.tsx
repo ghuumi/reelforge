@@ -1,13 +1,11 @@
 /**
- * Clip studio route. It resolves device/local/YouTube/social sources into a local
- * playable file, lets the user mark a range and crop, and encodes that source into
- * the reusable clip library without modifying the downloaded source itself.
+ * AssetAndy route. It opens local recordings and clips, and provides YouTube search,
+ * playback and time marking without downloading platform media.
  */
 import {
   ArrowLeft,
   ClipboardPaste,
   Crop as CropIcon,
-  Download,
   Eraser,
   FolderOpen,
   Globe,
@@ -20,25 +18,13 @@ import {
   ScreenShare,
   Scissors,
   Search,
-  Smartphone,
   Video,
   X,
 } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import type { BackgroundRemoval, ClipFolder, LibraryAssetKind } from '../types';
-import { isAbortError } from '../lib/shared/abort';
 import { DEFAULT_BACKGROUND_REMOVAL, hasBackgroundRemoval } from '../lib/effects/background';
-import {
-  canBackgroundDownload,
-  cancelBackgroundDownload,
-  discardBackgroundDownload,
-  listBackgroundDownloads,
-  readBackgroundDownload,
-  startBackgroundDownload,
-  type BackgroundDownloadJob,
-  type BackgroundDownloadPlan,
-} from '../lib/platform/backgroundDownload';
-import { encodeClip, muxStreams, posterFrame } from '../engine/export/clip';
+import { encodeClip, posterFrame } from '../engine/export/clip';
 import { captureGif, captureImage, imagePoster } from '../engine/capture';
 import {
   aspectRatio,
@@ -46,58 +32,46 @@ import {
   CROP_ASPECTS,
   cropForAspect,
   FULL_CROP,
-  isDirectMediaUrl,
   isFullCrop,
-  looksLikeLink,
   moveCrop,
   parseYouTubeId,
   parseYouTubeStart,
   resizeCrop,
   timeStamp,
   uniqueName,
-  youtubeAbsoluteRange,
-  youtubeBackgroundRange,
-  youtubeOpenedRange,
-  youtubeSectionRange,
   type CropAspect,
   type CropRect,
 } from '../lib/editor/clip';
 import { listClips, listFolders, putClip, requestPersistence } from '../lib/db';
 import { acquireWakeLock, pickFiles } from '../lib/platform/device';
 import { haptic } from '../lib/platform/haptics';
-import { hasHostNetwork } from '../lib/platform/hostNetwork';
 import { probe } from '../lib/media';
-import { anyFetch, browseNativeAssets, isNative } from '../lib/platform/native';
+import { browseNativeAssets, isNative } from '../lib/platform/native';
 import { goHome, takeStudioSource } from '../lib/navigation/route';
 import { clamp, formatBytes, formatClock, formatDuration, formatFullClock, parseTime, safeFileName, uid } from '../lib/shared/util';
-import { experimental, type SocialLink, type YouTubeDownloadedSection } from '@experimental';
 import { canUseYouTubeApi, searchYouTube, youTubeDetails, type YtVideo } from '../lib/youtube';
 import { toast } from '../state/editor/store';
-import { readAppWarningPreference, subscribeAppWarnings } from '../state/appWarnings';
 import { prettyName } from './editor/actions';
-import { AppWarningChoice } from './shared/AppWarningChoice';
 import { BackgroundRemovalControls } from './shared/BackgroundRemovalControls';
 import { CameraSnippet } from './camera/CameraSnippet';
 import { loadPrefs, Progress, savePrefs, Segmented } from './shared/common';
 import { createLibraryFolder } from './library/folders';
 
 const PREFS_KEY = 'rf-studio';
-const QUALITIES = [360, 720, 1080] as const;
 const recordingOnly = import.meta.env.MODE !== 'experimental';
 /** First guess for the clip length, in seconds. */
 
 interface Prefs {
-  quality: number;
   folderIds: Partial<Record<LibraryAssetKind, string | null>>;
   /** Preference field written by versions that shared one folder across every asset type. */
   folderId?: string | null;
 }
 
 function studioPrefs(): Prefs {
-  const saved = loadPrefs<Prefs>(PREFS_KEY, { quality: hasHostNetwork() ? 1080 : 720, folderIds: {} });
+  const saved = loadPrefs<Prefs>(PREFS_KEY, { folderIds: {} });
   const folderIds = saved.folderIds && typeof saved.folderIds === 'object' ? { ...saved.folderIds } : {};
   if (saved.folderId && folderIds.video == null) folderIds.video = saved.folderId;
-  return { quality: saved.quality, folderIds };
+  return { folderIds };
 }
 
 /** What's loaded in the player. */
@@ -116,29 +90,18 @@ type Source =
       imageKind?: 'gif' | 'image';
       hasVideo: boolean;
       hasAudio: boolean;
-      youtubeId?: string;
-      /** which download quality made it, so another quality can be fetched */
-      quality?: number;
-      /** the TikTok or Instagram post it came from */
-      sourceUrl?: string;
       temporaryCloudFile?: boolean;
-      /** seconds of the original video that this file's zero corresponds to, for a section download */
-      origin?: number;
     };
 
 interface Busy {
   label: string;
   progress: number | null;
   ctl: AbortController;
-  /** Native DownloadManager job; the JavaScript controller only owns final consumption. */
-  nativeJobId?: string;
-  finalizing?: boolean;
 }
 
 /**
- * Coordinates source discovery, asynchronous downloads, crop/range controls, and
- * library saving. Foreground saving owns a wake lock, while system downloads can outlive the
- * route. Source replacement revokes old object URLs, and saved preferences survive visits.
+ * Coordinates local source discovery, crop/range controls and library saving. Source
+ * replacement revokes old object URLs, and saved preferences survive visits.
  */
 export function Studio() {
   const [query, setQuery] = useState('');
@@ -153,36 +116,12 @@ export function Studio() {
   const [backgroundRemoval, setBackgroundRemoval] = useState<BackgroundRemoval>({ ...DEFAULT_BACKGROUND_REMOVAL });
   const [name, setName] = useState('');
   const [folders, setFolders] = useState<ClipFolder[]>([]);
-  // A computer has room for the best the downloader can get; a phone starts lower to spare its memory.
   const [prefs, setPrefs] = useState<Prefs>(studioPrefs);
   const [busy, setBusy] = useState<Busy | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState<{ name: string; size: number; kind: LibraryAssetKind } | null>(null);
   const playerRef = useRef<PlayerHandle | null>(null);
-  const finishDownloadRef = useRef<(job: BackgroundDownloadJob) => Promise<void>>(async () => undefined);
-  const refusedDownloadIds = useRef(new Set<string>());
-  const finishingDownloadIds = useRef(new Set<string>());
   const native = canUseYouTubeApi();
-  // Only Reelly? Experimental can download from YouTube; every other build plays the link and marks times.
-  const ytDownload = native ? experimental.YouTubeDownload : null;
-  const socialDownload = experimental.SocialDownload;
-  const [warningPreference, setWarningPreference] = useState(readAppWarningPreference);
-  useEffect(
-    () => subscribeAppWarnings(() => setWarningPreference(readAppWarningPreference())),
-    [],
-  );
-  const downloadServices =
-    experimental.YouTubeDownload && experimental.SocialDownload
-      ? 'YouTube, TikTok, and Instagram'
-      : experimental.YouTubeDownload
-        ? 'YouTube'
-        : 'TikTok and Instagram';
-  const showWebDownloadWarning =
-    !recordingOnly &&
-    !native &&
-    !source &&
-    warningPreference !== 'hide' &&
-    !!(experimental.YouTubeDownload || experimental.SocialDownload);
 
   useEffect(() => savePrefs(PREFS_KEY, prefs), [prefs]);
 
@@ -194,30 +133,21 @@ export function Studio() {
     };
   }, [source]);
 
-  // Foreground work stops on leave; system-owned downloads remain active.
+  // Work stops when the route is left.
   const busyRef = useRef(busy);
   busyRef.current = busy;
   useEffect(
     () => () => {
       const work = busyRef.current;
-      if (work && (!work.nativeJobId || work.finalizing)) work.ctl.abort();
+      if (work) work.ctl.abort();
     },
     [],
   );
-  const aspectRef = useRef(aspect);
-  aspectRef.current = aspect;
-
   const duration = source?.duration ?? 0;
   const check = duration > 0 ? checkClipRange(times.start, times.end, duration) : null;
-  const origin = source?.type === 'file' ? (source.origin ?? 0) : 0;
-  const wanted = youtubeAbsoluteRange(check, origin);
-  const section = source ? youtubeSectionRange(wanted, source.duration, source.type === 'file' ? source.origin : undefined) : null;
-  const foregroundDownload = !!section || !canBackgroundDownload();
   const isFile = source?.type === 'file';
-  // A download from YouTube can be fetched again with the other part (picture or sound).
-  const canRedownload = isFile && !!source.youtubeId;
   const effectiveKind: LibraryAssetKind =
-    isFile && !canRedownload
+    isFile
       ? source.assetKind === 'image'
         ? (source.imageKind ?? 'image')
         : !source.hasVideo
@@ -261,14 +191,7 @@ export function Studio() {
    * lacked duration, fills its title/channel/duration without overwriting a newer source.
    */
   const openYouTube = (v: { id: string; title: string; channel: string; duration: number }, start = 0) => {
-    if (busy?.nativeJobId) {
-      busy.ctl.abort();
-      void cancelBackgroundDownload(busy.nativeJobId).catch((err) => {
-        console.error('Could not cancel the previous background download', err);
-        setError('Could not cancel the previous download. Try again.');
-      });
-      setBusy(null);
-    } else busy?.ctl.abort();
+    busy?.ctl.abort();
     setSource({ type: 'youtube', ...v, start });
     resetFor(v.duration, start);
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -282,13 +205,12 @@ export function Studio() {
   };
 
   /**
-   * Probes a blob for dimensions/streams, installs an owned object URL, and either
-   * preserves the current range for a quality re-download or resets source controls.
+   * Probes a blob for dimensions/streams and installs an owned object URL.
    */
   const openFile = async (
     blob: Blob,
     title: string,
-    { recorded, keepTimes, signal, ...extra }: { youtubeId?: string; quality?: number; sourceUrl?: string; origin?: number; keepTimes?: boolean; recorded?: { cutout: boolean }; signal?: AbortSignal; temporaryCloudFile?: boolean } = {},
+    { recorded, signal, ...extra }: { recorded?: { cutout: boolean }; signal?: AbortSignal; temporaryCloudFile?: boolean } = {},
   ) => {
     try {
       const type = fileMime(blob.type, title);
@@ -310,12 +232,7 @@ export function Studio() {
         hasAudio: asset.hasAudio || asset.kind === 'audio',
         ...extra,
       });
-      if (keepTimes) {
-        setSaved(null);
-        setError(null);
-        const a = aspectRef.current;
-        setCrop(a === 'free' ? { x: 0.1, y: 0.1, w: 0.8, h: 0.8 } : cropForAspect(asset.width, asset.height, aspectRatio(a)));
-      } else resetFor(asset.duration);
+      resetFor(asset.duration);
       if (asset.kind === 'audio') setKind('audio');
       else if (imageKind) setKind(imageKind);
       if (recorded) {
@@ -371,189 +288,14 @@ export function Studio() {
     });
   };
 
-  /** Hands a resolved plan to Android, cancelling the native job if the tap itself was cancelled. */
-  const handoffToAndroid = async (plan: BackgroundDownloadPlan, ctl: AbortController) => {
-    if (ctl.signal.aborted) return;
-    const job = await startBackgroundDownload(plan);
-    if (ctl.signal.aborted) {
-      await cancelBackgroundDownload(job.id);
-      return;
-    }
-    setBusy({ label: job.label, progress: job.progress, ctl, nativeJobId: job.id });
-    toast('Downloading in the background. You can leave Reelly?.');
-  };
-
-  /** Opens, joins, and consumes a completed system download while retaining it after recoverable errors. */
-  const finishBackgroundDownload = async (job: BackgroundDownloadJob) => {
-    if (finishingDownloadIds.current.has(job.id) || refusedDownloadIds.current.has(job.id)) return;
-    finishingDownloadIds.current.add(job.id);
-    const ctl = new AbortController();
-    setBusy({ label: 'Opening the downloaded file', progress: 0, ctl, nativeJobId: job.id, finalizing: true });
-    try {
-      const parts = await readBackgroundDownload(job, {
-        signal: ctl.signal,
-        onProgress: (read, total) => {
-          if (!ctl.signal.aborted) setBusy({ label: 'Opening the downloaded file', progress: total ? clamp(read / total, 0, 1) : null, ctl, nativeJobId: job.id, finalizing: true });
-        },
-      });
-      let blob: Blob | null = null;
-      let fileName = job.title;
-      let opened = false;
-      const metadata = job.metadata;
-      if (metadata.source === 'youtube') {
-        const video = parts.video ?? null;
-        const audio = parts.audio ?? null;
-        if (!video && !audio) throw new Error('The completed download has no media.');
-        if (video && audio) {
-          setBusy({ label: 'Joining picture and sound', progress: null, ctl, nativeJobId: job.id, finalizing: true });
-          blob = await muxStreams(video, audio, ctl.signal);
-        } else blob = video ?? audio;
-        const extension = video ? 'mp4' : blob!.type.includes('webm') ? 'webm' : 'm4a';
-        fileName = `${job.title}.${extension}`;
-        setKind(metadata.captureKind ?? metadata.kind);
-        opened = await openFile(blob!, fileName, {
-          youtubeId: metadata.youtubeId,
-          quality: video ? metadata.quality : undefined,
-          keepTimes: true,
-        });
-        if (opened) {
-          setTimes(metadata.times ?? {
-            start: formatFullClock(Math.max(0, metadata.start)),
-            end: formatFullClock(Math.max(metadata.start + 0.1, metadata.end)),
-          });
-        }
-      } else if (metadata.source === 'social') {
-        blob = parts.video ?? null;
-        if (!blob) throw new Error('The completed download has no video.');
-        fileName = `${job.title}.mp4`;
-        opened = await openFile(blob, fileName, { sourceUrl: metadata.sourceUrl });
-      } else {
-        blob = parts.media ?? Object.values(parts)[0] ?? null;
-        if (!blob) throw new Error('The completed download has no media.');
-        fileName = metadata.fileName;
-        opened = await openFile(blob, fileName, { sourceUrl: metadata.sourceUrl });
-      }
-      if (ctl.signal.aborted) return;
-      if (!opened) {
-        refusedDownloadIds.current.add(job.id);
-        return;
-      }
-      try {
-        await discardBackgroundDownload(job.id);
-      } catch (err) {
-        console.error('Could not remove consumed download files', err);
-        toast('The video is ready, but its temporary download could not be cleaned up.', 'error');
-      }
-      setResults(null);
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-      haptic('medium');
-    } catch (err) {
-      if (ctl.signal.aborted || isAbortError(err)) return;
-      console.error('Opening the background download failed', err);
-      refusedDownloadIds.current.add(job.id);
-      setError((err as Error)?.message || 'The download is ready, but could not be opened.');
-    } finally {
-      finishingDownloadIds.current.delete(job.id);
-      setBusy((current) => (current?.nativeJobId === job.id ? null : current));
-    }
-  };
-  finishDownloadRef.current = finishBackgroundDownload;
-
-  useEffect(() => {
-    if (!canBackgroundDownload()) return;
-    let live = true;
-    let ticking = false;
-    let reportedError = false;
-    const sync = async () => {
-      if (ticking || !live) return;
-      ticking = true;
-      try {
-        const jobs = await listBackgroundDownloads();
-        if (!live) return;
-        const current = busyRef.current;
-        if (current?.nativeJobId) {
-          const changed = jobs.find((job) => job.id === current.nativeJobId);
-          if (!changed) {
-            setBusy((busy) => (busy?.nativeJobId === current.nativeJobId ? null : busy));
-          } else if (changed.status === 'completed') {
-            if (!current.finalizing) void finishDownloadRef.current(changed);
-          } else if (changed.status === 'failed') {
-            refusedDownloadIds.current.add(changed.id);
-            setBusy(null);
-            setError(changed.error || 'The background download could not finish.');
-          } else {
-            setBusy((busy) =>
-              busy?.nativeJobId === changed.id
-                ? { ...busy, label: changed.label, progress: changed.progress }
-                : busy,
-            );
-          }
-          return;
-        }
-        if (current) return;
-        const running = jobs.find((job) => job.status === 'pending' || job.status === 'downloading');
-        if (running) {
-          setBusy({ label: running.label, progress: running.progress, ctl: new AbortController(), nativeJobId: running.id });
-          return;
-        }
-        const completed = jobs.find(
-          (job) => job.status === 'completed' && !refusedDownloadIds.current.has(job.id) && !finishingDownloadIds.current.has(job.id),
-        );
-        if (completed) {
-          void finishDownloadRef.current(completed);
-          return;
-        }
-        const failed = jobs.find((job) => job.status === 'failed' && !refusedDownloadIds.current.has(job.id));
-        if (failed) {
-          refusedDownloadIds.current.add(failed.id);
-          setError(failed.error || 'The background download could not finish.');
-        }
-        reportedError = false;
-      } catch (err) {
-        if (!live || reportedError) return;
-        reportedError = true;
-        console.error('Could not check background downloads', err);
-        setError('Could not check background downloads. Return to AssetAndy and try again.');
-      } finally {
-        ticking = false;
-      }
-    };
-    const visible = () => {
-      if (document.visibilityState === 'visible') void sync();
-    };
-    void sync();
-    const timer = window.setInterval(() => void sync(), 1000);
-    document.addEventListener('visibilitychange', visible);
-    return () => {
-      live = false;
-      window.clearInterval(timer);
-      document.removeEventListener('visibilitychange', visible);
-    };
-  }, []);
-
-  /** Cancels a native job or the current foreground preparation/encoding task. */
+  /** Cancels the current preparation or encoding task. */
   const cancelBusy = () => {
     const work = busyRef.current;
     if (!work) return;
-    if (work.nativeJobId) {
-      void cancelBackgroundDownload(work.nativeJobId).then(
-        () => {
-          work.ctl.abort();
-          setBusy((current) => (current?.nativeJobId === work.nativeJobId ? null : current));
-          toast('Download cancelled');
-        },
-        (err) => {
-          console.error('Could not cancel the background download', err);
-          setError('Could not cancel the download. Try again.');
-        },
-      );
-    } else work.ctl.abort();
+    work.ctl.abort();
   };
 
-  /**
-   * Dispatches a submitted value to YouTube ID/start parsing, social download, direct
-   * media fetch, or native YouTube search and reports unsupported/browser cases.
-   */
+  /** Opens a YouTube link or searches through the native/host network adapter. */
   const submit = async (e?: FormEvent, text = query) => {
     e?.preventDefault();
     const q = text.trim();
@@ -565,25 +307,8 @@ export function Studio() {
       openYouTube({ id, title: 'YouTube video', channel: '', duration: 0 }, parseYouTubeStart(q));
       return;
     }
-    const social = socialDownload?.parse(q);
-    if (socialDownload && social) {
-      if (!native) {
-        setError(`Downloading from ${socialDownload.siteName(social.site)} works in the Android app. Browsers block it.`);
-        return;
-      }
-      await downloadLink(social);
-      return;
-    }
-    if (isDirectMediaUrl(q)) {
-      await fetchLink(q);
-      return;
-    }
-    if (/^https?:\/\//i.test(q) || looksLikeLink(q)) {
-      setError(
-        socialDownload
-          ? 'That link isn’t a YouTube, TikTok or Instagram video, or a media file. Paste one of those, or a link ending in .mp4, .mp3 and so on.'
-          : 'That link isn’t a YouTube video or a media file. Paste a YouTube link, or a link ending in .mp4, .mp3 and so on.',
-      );
+    if (/^https?:\/\//i.test(q) || /^[\w-]+(?:\.[\w-]+)+\//.test(q)) {
+      setError('That link isn’t a YouTube video. Paste a YouTube link, or choose a file from this device.');
       return;
     }
     if (!native) {
@@ -601,98 +326,6 @@ export function Studio() {
     }
   };
 
-  /** Fetches a directly addressable media URL through the native/browser bridge. */
-  const fetchLink = async (url: string) => {
-    const ctl = new AbortController();
-    setBusy({ label: 'Downloading', progress: null, ctl });
-    try {
-      const fileName = decodeURIComponent(new URL(url).pathname.split('/').pop() || 'Linked video');
-      if (canBackgroundDownload()) {
-        await handoffToAndroid(
-          {
-            title: fileName,
-            label: 'Downloading linked media',
-            parts: [{ key: 'media', urls: [url], mime: 'application/octet-stream', range: 'none' }],
-            metadata: { source: 'direct', sourceUrl: url, fileName },
-          },
-          ctl,
-        );
-        return;
-      }
-      const res = await anyFetch(url, { signal: ctl.signal });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const blob = await res.blob();
-      await openFile(blob, fileName);
-    } catch (err) {
-      if (ctl.signal.aborted) return;
-      console.error(err);
-      setError(
-        native
-          ? 'Couldn’t download that link. Check it opens in your browser.'
-          : 'This site doesn’t let browsers download its files. Save the file to your device first, or use the Android app.',
-      );
-    } finally {
-      setBusy((b) => (b?.ctl === ctl && !b.nativeJobId ? null : b));
-    }
-  };
-
-  /** Downloads a supported TikTok/Instagram post with progress and cooperative cancel. */
-  const downloadLink = async (link: SocialLink) => {
-    if (!socialDownload) return;
-    if (busy?.nativeJobId) await cancelBackgroundDownload(busy.nativeJobId);
-    else busy?.ctl.abort();
-    const ctl = new AbortController();
-    setBusy({ label: `Opening the ${socialDownload.siteName(link.site)} post`, progress: null, ctl });
-    playerRef.current?.pause();
-    const lock = canBackgroundDownload() ? null : await acquireWakeLock();
-    try {
-      if (!canBackgroundDownload()) {
-        const got = await socialDownload.download(link, {
-          maxHeight: prefs.quality,
-          signal: ctl.signal,
-          onProgress: (p, label) => !ctl.signal.aborted && setBusy({ label, progress: p, ctl }),
-        });
-        if (ctl.signal.aborted) return;
-        setResults(null);
-        await openFile(got.blob, `${got.title}.mp4`, { sourceUrl: link.url });
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-        haptic('medium');
-        return;
-      }
-      const got = await socialDownload.prepare(link, {
-        maxHeight: prefs.quality,
-        signal: ctl.signal,
-        onProgress: (p, label) => !ctl.signal.aborted && setBusy({ label, progress: p, ctl }),
-      });
-      await handoffToAndroid(
-        {
-          title: got.title,
-          label: `Downloading from ${socialDownload.siteName(link.site)}`,
-          parts: [
-            {
-              key: 'video',
-              urls: got.videoUrls,
-              headers: got.headers,
-              mime: 'video/mp4',
-              range: 'header',
-            },
-          ],
-          metadata: { source: 'social', sourceUrl: link.url },
-        },
-        ctl,
-      );
-    } catch (err) {
-      if (ctl.signal.aborted) return;
-      console.error(err);
-      setError(
-        socialDownload.isError(err) ? err.message : `Couldn’t download from ${socialDownload.siteName(link.site)}. Check your connection and try again.`,
-      );
-    } finally {
-      void lock?.release();
-      setBusy((b) => (b?.ctl === ctl && !b.nativeJobId ? null : b));
-    }
-  };
-
   /** Reads clipboard text in response to a tap, then feeds it through normal submit routing. */
   const paste = async () => {
     try {
@@ -702,112 +335,6 @@ export function Studio() {
       void submit(undefined, text);
     } catch {
       toast('Long-press the search box and tap Paste');
-    }
-  };
-
-  /** Downloads the YouTube video so it can be cropped and saved. */
-  /**
-   * Downloads the selected YouTube stream variant, joins separate picture/sound when
-   * necessary, and reopens the result as a local crop-able file while retaining times.
-   */
-  const download = async () => {
-    if (!ytDownload) return;
-    if (source?.type !== 'youtube' && !(source?.type === 'file' && source.youtubeId)) return;
-    const id = source.type === 'youtube' ? source.id : source.youtubeId!;
-    const title = source.title;
-    const want: 'audio' | 'video' = effectiveKind === 'audio' ? 'audio' : 'video';
-    const ctl = new AbortController();
-    setError(null);
-    setBusy({ label: 'Connecting to YouTube', progress: null, ctl });
-    playerRef.current?.pause();
-    // Only a part of a long video is worth the extra requests; the whole video downloads in the background.
-    const lock = foregroundDownload ? await acquireWakeLock() : null;
-    try {
-      if (section) {
-        const opts = {
-          kind: want,
-          maxHeight: prefs.quality,
-          signal: ctl.signal,
-          onProgress: (p: number, label: string) => !ctl.signal.aborted && setBusy({ label, progress: p, ctl }),
-        };
-        let got: YouTubeDownloadedSection | null = null;
-        try {
-          got = await ytDownload.downloadSection(id, opts, section.start, section.end);
-        } catch (err) {
-          if (ctl.signal.aborted) return;
-          console.warn('Section download unavailable; downloading the whole video', err);
-        }
-        if (got) {
-          setBusy({ label: 'Preparing the section', progress: null, ctl });
-          const blob = await muxStreams(got.video, got.audio, ctl.signal, got.origin);
-          if (ctl.signal.aborted) return;
-          const ext = got.video ? 'mp4' : 'm4a';
-          const opened = await openFile(blob, `${got.title || title}.${ext}`, {
-            youtubeId: id,
-            quality: got.video ? prefs.quality : undefined,
-            origin: got.origin,
-            keepTimes: true,
-          });
-          if (opened) {
-            setTimes({ start: formatFullClock(section.start - got.origin), end: formatFullClock(section.end - got.origin) });
-            haptic('medium');
-          }
-          return;
-        }
-        setBusy({ label: 'Connecting to YouTube', progress: null, ctl });
-      }
-      if (!canBackgroundDownload()) {
-        const got = await ytDownload.download(id, {
-          kind: want,
-          maxHeight: prefs.quality,
-          signal: ctl.signal,
-          onProgress: (p, label) => !ctl.signal.aborted && setBusy({ label, progress: p, ctl }),
-        });
-        let blob: Blob;
-        if (got.video && got.audio) {
-          setBusy({ label: 'Joining picture and sound', progress: null, ctl });
-          blob = await muxStreams(got.video, got.audio, ctl.signal);
-        } else blob = (got.video ?? got.audio)!;
-        if (ctl.signal.aborted) return;
-        const ext = got.video ? 'mp4' : blob.type.includes('webm') ? 'webm' : 'm4a';
-        const opened = await openFile(blob, `${got.title || title}.${ext}`, { youtubeId: id, quality: got.video ? prefs.quality : undefined, keepTimes: true });
-        if (opened) {
-          const openedRange = youtubeOpenedRange(wanted);
-          if (openedRange) setTimes(openedRange);
-          haptic('medium');
-        }
-        return;
-      }
-      const got = await ytDownload.prepare(id, {
-        kind: want,
-        maxHeight: prefs.quality,
-        signal: ctl.signal,
-        onProgress: (p, label) => !ctl.signal.aborted && setBusy({ label, progress: p, ctl }),
-      });
-      const range = youtubeBackgroundRange(times, wanted, duration || got.duration);
-      await handoffToAndroid(
-        {
-          title: got.title || title,
-          label: want === 'audio' ? 'Downloading sound' : 'Downloading video',
-          parts: [
-            ...(got.video
-              ? [{ key: 'video', urls: [got.video.url], mime: got.video.mime, bytes: got.video.bytes, range: 'query' as const }]
-              : []),
-            ...(got.audio
-              ? [{ key: 'audio', urls: [got.audio.url], mime: got.audio.mime, bytes: got.audio.bytes, range: 'query' as const }]
-              : []),
-          ],
-          metadata: { source: 'youtube', youtubeId: id, kind: want, captureKind: effectiveKind, quality: prefs.quality, ...range },
-        },
-        ctl,
-      );
-    } catch (err) {
-      if (ctl.signal.aborted) return;
-      console.error(err);
-      setError((err as Error)?.message || 'Downloading failed.');
-    } finally {
-      void lock?.release();
-      setBusy((b) => (b?.ctl === ctl && !b.nativeJobId ? null : b));
     }
   };
 
@@ -901,8 +428,8 @@ export function Studio() {
       if (ctl.signal.aborted) return;
       const taken = (await listClips()).map((c) => c.meta.name);
       const finalName = uniqueName(clipName, taken);
-      const itemStart = staticImage ? 0 : effectiveKind === 'image' ? captureTime + (source.origin ?? 0) : range!.start + (source.origin ?? 0);
-      const itemEnd = staticImage || effectiveKind === 'image' ? itemStart : range!.end + (source.origin ?? 0);
+      const itemStart = staticImage ? 0 : effectiveKind === 'image' ? captureTime : range!.start;
+      const itemEnd = staticImage || effectiveKind === 'image' ? itemStart : range!.end;
       await putClip({
         meta: {
           id: uid('c_'),
@@ -916,8 +443,6 @@ export function Studio() {
           height: res.height,
           folderId: folders.some((folder) => folder.id === selectedFolderId) ? selectedFolderId : null,
           source: source.title,
-          youtubeId: source.youtubeId,
-          sourceUrl: source.sourceUrl,
           backgroundRemoval: effectiveKind === 'video' && hasBackgroundRemoval(backgroundRemoval) ? { ...backgroundRemoval } : undefined,
           start: itemStart,
           end: itemEnd,
@@ -944,14 +469,11 @@ export function Studio() {
     }
   };
 
-  const needsDownload =
-    source?.type === 'youtube' ||
-    (canRedownload && ((effectiveKind === 'audio' && !source.hasAudio) || (effectiveKind !== 'audio' && !source.hasVideo)));
   const fieldError = check && !check.ok ? check : null;
   const staticImage = source?.type === 'file' && source.assetKind === 'image';
   const captureKinds: LibraryAssetKind[] = staticImage
     ? []
-    : source?.type === 'file' && !canRedownload
+    : source?.type === 'file'
       ? source.hasVideo
         ? source.hasAudio
           ? ['video', 'audio', 'gif', 'image']
@@ -1012,10 +534,8 @@ export function Studio() {
           inputMode="search"
           enterKeyHint="search"
           autoComplete="off"
-          aria-label={
-            native ? (socialDownload ? 'Search YouTube or paste a YouTube, TikTok or Instagram link' : 'Search YouTube or paste a YouTube link') : 'Paste a YouTube or video link'
-          }
-          placeholder={native ? (socialDownload ? 'Search YouTube or paste a TikTok, Instagram link…' : 'Search YouTube or paste a link…') : 'Paste a YouTube or video link'}
+          aria-label={native ? 'Search YouTube or paste a YouTube link' : 'Paste a YouTube link'}
+          placeholder={native ? 'Search YouTube or paste a link…' : 'Paste a YouTube link'}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
@@ -1029,19 +549,6 @@ export function Studio() {
           </button>
         )}
       </form>}
-
-      {showWebDownloadWarning && (
-        <div className="notice" role="note">
-          <Smartphone size={20} aria-hidden />
-          <div className="body">
-            <b>{downloadServices} downloads need the Android app</b>
-            <p>
-              You can still open a supported video link or choose a file from this device. Browsers cannot download directly from {downloadServices}. Open the Android app when you need those downloads.
-            </p>
-            {warningPreference === 'ask' && <AppWarningChoice />}
-          </div>
-        </div>
-      )}
 
       {source && !camera && (
         <section className="studio-stage" aria-label="Player">
@@ -1137,7 +644,7 @@ export function Studio() {
             </>
           )}
 
-          {captureKinds.length > 1 && (
+          {source.type === 'file' && captureKinds.length > 1 && (
             <Segmented
               label="Save as"
               value={effectiveKind}
@@ -1149,7 +656,7 @@ export function Studio() {
             />
           )}
 
-          {!staticImage && effectiveKind !== 'audio' && (
+          {source.type === 'file' && !staticImage && effectiveKind !== 'audio' && (
             <>
               <h3 className="section-title">
                 <CropIcon size={14} aria-hidden /> Crop
@@ -1162,11 +669,7 @@ export function Studio() {
                 ))}
               </div>
               {aspect !== 'original' && (
-                <p className="note">
-                  {source.type === 'youtube'
-                    ? 'You can drag the crop box once the video is downloaded.'
-                    : 'Drag the box to move it; drag its corner to resize.'}
-                </p>
+                <p className="note">Drag the box to move it; drag its corner to resize.</p>
               )}
               {effectiveKind === 'video' && (
                 <>
@@ -1180,7 +683,7 @@ export function Studio() {
                   />
                   {backgroundRemoval.mode !== 'off' && (
                     <p className="note">
-                      This choice is saved with the clip and applied when you add it to a Reelly? project. The downloaded source file stays untouched.
+                      This choice is saved with the clip and applied when you add it to a Reelly? project. The source file stays untouched.
                     </p>
                   )}
                 </>
@@ -1194,38 +697,7 @@ export function Studio() {
             </>
           )}
 
-          {needsDownload ? (
-            <>
-              {effectiveKind !== 'audio' && (
-                <div className="chips" role="group" aria-label="Download quality">
-                  {QUALITIES.map((q) => (
-                    <button
-                      key={q}
-                      className="chip"
-                      aria-pressed={prefs.quality === q}
-                      disabled={!!busy}
-                      onClick={() => setPrefs((p) => ({ ...p, quality: q }))}
-                    >
-                      {q}p
-                    </button>
-                  ))}
-                </div>
-              )}
-              <button className="primary-btn block" disabled={!!busy || !ytDownload} onClick={() => void download()}>
-                <Download size={20} aria-hidden />
-                {effectiveKind === 'audio' ? 'Download the sound to clip it' : `Download to save a ${libraryCaptureLabel(effectiveKind)}`}
-              </button>
-              <p className="note">
-                {ytDownload
-                  ? foregroundDownload
-                    ? 'Keep AssetAndy open while downloading. If a section is unavailable, the whole video may be downloaded instead. Only download videos you own or have permission to use.'
-                    : 'The download continues if you leave Reelly? or lock the screen. When it is ready, open AssetAndy to make your clip. Only download videos you own or have permission to use.'
-                  : native
-                    ? 'This version of Reelly? doesn’t download from YouTube. You can still watch it and mark the times, or open a file from your device.'
-                    : 'Downloading from YouTube works only in Reelly? Experimental on Android. Here you can still watch and mark the times.'}
-              </p>
-            </>
-          ) : (
+          {source.type === 'file' ? (
             <>
               <label className="field">
                 <span className="field-label">Name</span>
@@ -1261,6 +733,10 @@ export function Studio() {
                 {saveCaptureLabel(effectiveKind, !!staticImage)}
               </button>
             </>
+          ) : (
+            <p className="note">
+              You can watch this video and mark times for reference. AssetAndy saves clips only from files on this device, screen recordings, camera snippets or cloud imports.
+            </p>
           )}
 
           {busy && (

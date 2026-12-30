@@ -336,8 +336,8 @@ can advance the queue and resolve its promise. Cancel returns
   microphone permission and a meter context, then records from the playhead,
   optionally plays the muted/unmuted preview, downmixes to WAV, and imports a
   voice item. Cleanup restores audio session, tracks, context, and preview mute.
-- **Studio** downloads/probes sources, keeps a range/crop/background-removal
-  model, and encodes the selected range into the reusable clip library. Its
+- **Studio** probes local sources, keeps a range/crop/background-removal model,
+  and encodes the selected range into the reusable clip library. Its
   YouTube iframe only accepts messages from the expected YouTube origin and
   matching content window; local players expose the same pause/time/range
   imperative contract.
@@ -665,14 +665,7 @@ its folder.
   `Newsroom` are `null` and `BackupExtras` is empty.
 - The `Experimental` and `ExperimentalFeature` interfaces keep the alias contract
   identical. `FEATURES` is curated in `features.ts` and should list only behavior
-  that is ready to try. A feature can name the `Experimental` slot it needs in
-  `requires`; `availableFeatures(FEATURES, slots)` drops it when that slot is
-  null.
-- The YouTube, TikTok and Instagram downloaders come from the private checkout
-  through `@experimental-private`, so an experimental build without
-  `src/experimental/private` (such as local `dev:experimental`) leaves them out of
-  the sheet instead of advertising downloads it can't do. The cloud library
-  quick-connect feature needs no slot and is always listed.
+  that is ready to try.
 - The `Newsroom` slot is `{ Screen, HomeButton }` or `null`. Home draws
   `Newsroom.HomeButton` among its actions and `App` mounts `Newsroom.Screen` for
   `#/newsroom`, so where the slot is `null` there is no button and the route shows
@@ -704,7 +697,7 @@ its folder.
 | --- | --- |
 | `ui/home/Home.tsx` | `Home`, update/install/backup notices, project rows/covers, new-project handoff, Cloud files tile, bottom camera dock |
 | `ui/editor/Editor.tsx` | `Editor`, `leave`, top bar/transport/time, editor keyboard shortcuts |
-| `ui/Studio.tsx` | `Studio`, source discovery/download, crop/range/save, YouTube and local players |
+| `ui/Studio.tsx` | `Studio`, local source discovery, crop/range/save, plus YouTube playback and time marking |
 | `ui/camera/Camera.tsx` | `Camera` (with an optional `kit`), recording/effect/take state, tray and back handling, finish and project launch, or hand-back to a kit |
 | `ui/cloud/explorer/CloudExplorer.tsx` | `CloudExplorer`, paged folder listing, search/filter/sort, selection, cancellable download and start-project transfers |
 | `ui/cloud/explorer/CloudFileSheet.tsx` | `CloudFileSheet`, file details, on-demand preview, download and start-project actions |
@@ -757,12 +750,11 @@ its folder.
 
 | File | Main exports and responsibilities |
 | --- | --- |
-| `experimental/types.ts` | `ExperimentalFeature` (with its optional `requires` slot) and build-neutral `Experimental` contract, including the `Newsroom` and `BackupExtras` slots |
-| `experimental/features.ts` | ordered feature list; `availableFeatures` drops features whose slot is null |
-| `experimental/ExperimentalSheet.tsx` | `ExperimentalButton` and portal feature sheet; lists `availableFeatures(FEATURES, privateFeatures)` |
-| `experimental/index.ts` | experimental build implementation of the alias; spreads `privateFeatures` from `@experimental-private`, and sets `Newsroom` and `BackupExtras` |
+| `experimental/types.ts` | `ExperimentalFeature` and build-neutral `Experimental` contract, including the `Newsroom` and `BackupExtras` slots |
+| `experimental/features.ts` | ordered feature list |
+| `experimental/ExperimentalSheet.tsx` | `ExperimentalButton` and portal feature sheet |
+| `experimental/index.ts` | experimental build implementation of the alias; sets `Newsroom` and `BackupExtras` |
 | `experimental/off.ts` | public/off build implementation of the alias; `Newsroom` is null and `BackupExtras` is empty |
-| `experimental/privateOff.ts` | all-null stand-in for the private downloaders when `src/experimental/private` isn't cloned |
 | `experimental/newsroom/NewsroomScreen.tsx` | `NewsroomScreen`: desk and camera modes, the sheet stack (`Layer`), the kit it gives the camera, and looks taken on and saved |
 | `experimental/newsroom/NewsroomButton.tsx` | `NewsroomButton`: Home's button, through `openNewsroom` |
 | `experimental/newsroom/Desk.tsx` | `Desk`: the show menu, the rundown (Record and Review per story), Add story, Scripts, Types, Graphics, "Open show in editor" |

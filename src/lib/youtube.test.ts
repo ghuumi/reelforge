@@ -3,18 +3,18 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const yt = vi.hoisted(() => ({
   created: [] as Record<string, unknown>[],
-  shim: {} as Record<string, unknown>,
-  /** While set, a player session (retrieve_player) is not ready until this settles. */
-  playerGate: null as Promise<void> | null,
+  failNext: false,
 }));
 
-vi.mock('./native', () => ({ isNative: () => true, anyFetch: vi.fn() }));
+vi.mock('./platform/native', () => ({ isNative: () => true, anyFetch: vi.fn() }));
 vi.mock('youtubei.js/web', () => ({
-  Platform: { shim: yt.shim },
   Innertube: {
     create: async (options: Record<string, unknown>) => {
       yt.created.push(options);
-      if (options.retrieve_player) await yt.playerGate;
+      if (yt.failNext) {
+        yt.failNext = false;
+        throw new Error('offline');
+      }
       return {
         search: async () => ({
           results: [
@@ -36,8 +36,7 @@ const load = async () => {
 
 beforeEach(() => {
   yt.created.length = 0;
-  yt.playerGate = null;
-  delete yt.shim.eval;
+  yt.failNext = false;
 });
 
 describe('YouTube search and details', () => {
@@ -54,49 +53,15 @@ describe('YouTube search and details', () => {
     expect(await youTubeDetails('abcdefghijk')).toMatchObject({ title: 'Details', duration: 90 });
     expect(yt.created).toHaveLength(1);
     expect(yt.created[0]).toMatchObject({ retrieve_player: false });
-    expect(yt.shim.eval).toBeUndefined();
   });
 
-  it('gives a downloader its own player session, which later searches then share', async () => {
-    const { searchYouTube, youTubeSession } = await load();
-    const evaluate = vi.fn(async () => ({}));
-    await searchYouTube('clip');
-    await youTubeSession({ evaluate });
-    await searchYouTube('another');
-    expect(yt.created.map((options) => options.retrieve_player)).toEqual([false, true]);
-    expect(yt.shim.eval).toEqual(expect.any(Function));
-  });
-
-  it('does not make a search wait for a player session that is still starting', async () => {
-    const { searchYouTube, youTubeSession } = await load();
-    let release!: () => void;
-    yt.playerGate = new Promise<void>((resolve) => (release = resolve));
-    await searchYouTube('clip');
-    const starting = youTubeSession({ evaluate: vi.fn(async () => ({})) });
-    await vi.waitFor(() => expect(yt.created).toHaveLength(2));
-    const outcome = await Promise.race([searchYouTube('another'), new Promise((resolve) => setTimeout(resolve, 50, 'still waiting'))]);
-    expect(outcome).toHaveLength(1);
-    expect(yt.created).toHaveLength(2);
-    release();
-    await starting;
-  });
-
-  it('keeps searching when the player session fails to start, and retries the player later', async () => {
+  it('retries after a failed session', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const { searchYouTube, youTubeSession, YouTubeError } = await load();
-    const evaluate = vi.fn(async () => ({}));
-    let fail!: (reason: Error) => void;
-    yt.playerGate = new Promise<void>((_, reject) => (fail = reject));
-    const failing = youTubeSession({ evaluate });
-    const failed = expect(failing).rejects.toBeInstanceOf(YouTubeError);
-    await vi.waitFor(() => expect(yt.created).toHaveLength(1));
-    const searching = searchYouTube('clip');
-    fail(new Error('offline'));
-    await failed;
-    expect(await searching).toHaveLength(1);
-    yt.playerGate = null;
-    await youTubeSession({ evaluate });
-    expect(yt.created.map((options) => options.retrieve_player)).toEqual([true, false, true]);
+    const { searchYouTube, YouTubeError } = await load();
+    yt.failNext = true;
+    await expect(searchYouTube('clip')).rejects.toBeInstanceOf(YouTubeError);
+    expect(await searchYouTube('clip')).toHaveLength(1);
+    expect(yt.created).toHaveLength(2);
     warn.mockRestore();
   });
 });

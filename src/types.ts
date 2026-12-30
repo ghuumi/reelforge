@@ -348,12 +348,8 @@ export interface ClipMeta {
   width: number;
   height: number;
   folderId: string | null;
-  /** where it came from: a YouTube title, a file name or a link */
+  /** where it came from: a file or recording name */
   source?: string;
-  /** YouTube video ID when it came from YouTube */
-  youtubeId?: string;
-  /** TikTok or Instagram post link when it came from one */
-  sourceUrl?: string;
   /** Reapplies a background-removal choice when the saved clip enters an editor project. */
   backgroundRemoval?: BackgroundRemoval;
   /** seconds into the source */

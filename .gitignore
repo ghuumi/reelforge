@@ -4,8 +4,6 @@ dist-legacy-site/
 coverage/
 .impeccable/
 *.log
-# Code that only Reelly? Experimental includes lives in a private repository, cloned here (see src/experimental/README.md).
-src/experimental/private/
 # Signing keys and backups hold secrets or personal media; they never belong in the repository.
 *.jks
 *.keystore

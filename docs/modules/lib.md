@@ -24,8 +24,8 @@ describes how those contracts cooperate.
 | Cloud storage | `cloud/storage/cloudStorage.ts`, `cloud/transfers/cloudBrowse.ts`, `cloud/transfers/cloudTransfer.ts`, `cloud/authentication/azureIdentity.ts` | Connect an Azure container through Android Microsoft sign-in or a limited SAS, manage opt-in storage lifetime, upload block blobs, list the container as folders and files, download with progress and prepare a selection for saving or a new project, all with cancellation |
 | Media | `media.ts`, `library/library.ts` | Probe/import bytes, cache decoded resources, generate thumbnails/waveforms, capture frames and expose saved clips as project assets |
 | Text/appearance | `editor/text.ts`, `effects/filters.ts`, `effects/color.ts`, `effects/background.ts` | Shared typography rasterization, presets/effects, WCAG color math and background-removal migration |
-| Device/browser glue | `platform/device.ts`, `platform/native.ts`, `platform/backgroundDownload.ts`, `platform/haptics.ts`, `navigation/overlay.ts`, `navigation/back.ts` | File/share/filesystem, keyboard and wake-lock behavior, Capacitor networking, Android background downloads, tactile feedback and modal history |
-| External media adapters | `youtube.ts`, `navigation/route.ts` | Parse/extract YouTube results (TikTok/Instagram and YouTube downloading are in `src/experimental`, only in Reelly? Experimental), and expose hash routes (home, Studio, editor, camera, cloud files, and the Newsroom, which only Reelly? Experimental has) |
+| Device/browser glue | `platform/device.ts`, `platform/native.ts`, `platform/haptics.ts`, `navigation/overlay.ts`, `navigation/back.ts` | File/share/filesystem, keyboard and wake-lock behavior, Capacitor networking, tactile feedback and modal history |
+| External media adapters | `youtube.ts`, `navigation/route.ts` | Search YouTube metadata and expose hash routes (home, Studio, editor, camera, cloud files, and the Newsroom, which only Reelly? Experimental has) |
 | General utilities | `shared/util.ts`, `shared/abort.ts`, `shared/bytes.ts`, `shared/errors.ts`, `shared/format.ts` | IDs, math/easing, clocks, formatting, platform detection, local saves and safe names; plus the one shared way to cancel, encode bytes, read an error message and format percents and plurals |
 
 ## File and public-API index
@@ -47,7 +47,7 @@ describes how those contracts cooperate.
 - **`editor/clip.ts`** — `MIN_CLIP`, `RangeCheck`/`checkClipRange`,
   `CropRect`/`CropAspect`, `FULL_CROP`, `CROP_ASPECTS`, `aspectRatio`,
   `cropForAspect`, `moveCrop`, `resizeCrop`, `isFullCrop`, `cropPixels`,
-  `parseYouTubeId`, `parseYouTubeStart`, `isDirectMediaUrl`, `looksLikeLink`,
+  `parseYouTubeId`, `parseYouTubeStart`,
   `KindFilter`, `FolderFilter`, `filterClips`, `uniqueName`, `clipSourceRange`,
   `timeStamp`.
   All operations are pure; network and encoding happen elsewhere.
@@ -156,8 +156,7 @@ describes how those contracts cooperate.
   check; hidden pages and unavailable destinations wait, and failures back off
   without silently retrying in a loop.
 - **`build.ts`** — build-time `BUILD_ID`, falling back to `dev` for local and
-  unbuilt environments. The Experimental release appends `+` and the first
-  seven characters of the private downloaders' commit to the public commit.
+  unbuilt environments.
 
 ### Media and saved clips
 
@@ -203,12 +202,7 @@ describes how those contracts cooperate.
 - **`platform/device.ts`** — `trackKeyboard`, `primeKeyboard`, `focusOpener`, `restoreFocus`, `pickFiles`,
   `shareFile`, `canEncodeVideo`, `acquireWakeLock`, `holdWakeLock`.
 - **`platform/native.ts`** — `isNative`, `nativeSystemBars`, `nativeFetch`, `nativePut`, `anyFetch`,
-  `nativeNet`, `NativeNet`, `HttpRequest`, `HttpTextResponse`, `WriteOptions`, `nativeShare`, `nativeSave`, `nativeSavedFileExists`.
-- **`platform/backgroundDownload.ts`** — `BackgroundDownloadPlan`,
-  `BackgroundDownloadJob`, `startBackgroundDownload`,
-  `listBackgroundDownloads`, `readBackgroundDownload`,
-  `cancelBackgroundDownload`, `discardBackgroundDownload`. It hands resolved
-  Android media URLs to the system downloader and recovers durable files later.
+  `WriteOptions`, `nativeShare`, `nativeSave`, `nativeSavedFileExists`.
 - **`platform/haptics.ts`** — `haptic`, using Vibration on Android and a hidden native
   switch compatibility path on iOS.
 - **`navigation/route.ts`** — `Route`, `parseRoute`, `useRoute`, `openProject`, `openStudio`,
@@ -219,13 +213,7 @@ describes how those contracts cooperate.
   screen for it; elsewhere `App` shows Home.
 - **`youtube.ts`** — `YtVideo`, `YouTubeError`, `canUseYouTubeApi`,
   `youTubeSession`, `searchYouTube`, `youTubeDetails`. Search and details only:
-  it never fetches YouTube's player code and cannot download. Downloading
-  (`downloadYouTube`, `downloadYouTubeSection`, `prepareYouTubeDownload`) is
-  not in this repository: it is `youtubeDownload.ts` in the private
-  `reelforge-private` repository, reached through `experimental.YouTubeDownload`,
-  which is `null` outside Reelly? Experimental.
-  TikTok and Instagram downloading (formerly `social.ts`) is likewise
-  `socialDownload.ts` there, reached through `experimental.SocialDownload`.
+  it never fetches YouTube's player code or downloads video.
 - **`shared/util.ts`** — `uid`, `clamp`, `lerp`, `easeInOut`, `easeOut`, `backOut`,
   `formatTime`, `formatClock`, `parseTime`, `formatDuration`, `formatBytes`,
   `ago`, `hexToRgb`, `rgba`, `debounce`, `isIOS`, `isAndroid`,
@@ -246,7 +234,7 @@ describes how those contracts cooperate.
 ### Import to timeline
 
 ```text
-device picker / direct URL / native download
+device picker / cloud import / screen recording
         |
         v
 probe local bytes -> MediaAsset metadata
@@ -595,19 +583,14 @@ what is saved.
 ## Native, network and external adapters
 
 `platform/native.ts` handles Capacitor networking, files and sharing.
-`platform/backgroundDownload.ts` delegates long-running downloads to Android's
-`DownloadManager` so they can continue after the WebView closes.
-
-The top-level `native.ts` and `abort.ts` re-export `platform/native.ts` and
-`shared/abort.ts` for the separately versioned Experimental downloaders.
-`youtube.ts` uses that same `native.ts` entry so both sides share one network boundary.
+`youtube.ts` imports that module directly.
 Existing desktop hosts can still register through `hostNetwork.ts`, which re-exports
 `platform/hostNetwork.ts` without creating a second network registry.
 
 - `nativeFetch` translates a `Request` into `CapacitorHttp`, reproduces the
   response as a standards `Response`, honors abort checks around the native
   request and handles Capacitor's inconsistent base64/text/JSON return forms.
-  It is used for external download requests, not for Reelly? persistence.
+  It is used for external requests, not for Reelly? persistence.
 - `nativePut` sends bounded, base64-encoded file blocks with Capacitor's
   `dataType: file` mode so Azure receives binary bytes rather than UTF-8 text.
 - A refused request keeps its status, headers and body through `nativeFetch`
@@ -615,24 +598,12 @@ Existing desktop hosts can still register through `hostNetwork.ts`, which re-exp
   exception, so Azure checks use `GET`. A Java exception's class name arrives as
   the rejection's `code`; `UnknownHostException` names the storage host that
   couldn't be found.
-- `nativeNet` (a `NativeNet`, with `HttpRequest` and `HttpTextResponse`) supplies
-  text and binary requests outside browser CORS; the Android
-  cookie manager retains cookies between calls so the public-site pages behave
-  like a browser session. Only the experimental TikTok/Instagram downloader uses it.
 - Filesystem writes use 3 MiB chunks. Cancellation/error removes a partial
   native file. Sharing writes to cache and the next share removes cache copies
   older than 24 hours; retention avoids racing a receiving app that still reads
   the shared URI. `nativeSave` writes under `Documents/ReelForge`, and
   `nativeSavedFileExists` reports whether a name there is taken so cloud downloads
   can pick `clip (2).mp4` instead of replacing an earlier file.
-- `readBackgroundDownload` reads a finished system download through
-  `ReelForgeDownload.readChunk` in 256 KiB steps at explicit byte offsets, and
-  throws if a chunk would reach past the size the plugin reported, so a bridge
-  that re-sends earlier bytes fails instead of reading forever. Android plugins
-  take numeric call arguments such as an offset from `call.getData().opt(...)`
-  and check for a `Number`: `PluginCall.getLong` only accepts a `Long`, while
-  JSON integers below 2 GiB arrive as `Integer`, so it silently returns its
-  default of 0.
 - Cloud downloads (`downloadAzureBlob`) stream in browsers into a `Blob` that is
   folded together every 8 MiB, so a large file is not held in the heap. The
   Android bridge returns a response as one base64 string, so there a file is
@@ -642,24 +613,10 @@ Existing desktop hosts can still register through `hostNetwork.ts`, which re-exp
 - `SystemBars`, share and filesystem imports are dynamic so browser builds do
   not initialize native-only packages.
 
-YouTube search is intentionally Android-only because browser CORS
-blocks the needed requests. `youTubeSession` caches a session and retries
-creation after failure; without an `evaluate` callback the session never
-fetches YouTube's player. Only the experimental downloader passes one:
-signature code returned by the YouTube player then runs in
-a zero-size iframe with `sandbox="allow-scripts"`: it has no same-origin
-permission to inspect Reelly? storage, DOM state or pages. Client formats
-are tried in compatibility order, and prefix/suffix probes reject streams that
-allow only an initial fragment. Cancellation propagates as `AbortError`.
-
-`socialDownload.ts` in the private `reelforge-private` repository supports public TikTok/Instagram posts only,
-reached through `experimental.SocialDownload` (`null` outside Reelly?
-Experimental). It removes tracking
-parameters where safe, follows short/share pages, extracts site-provided video
-URLs, retries ranged byte requests and tries alternate URL candidates. There
-is no Reelly? proxy and no explicit sign-in flow. Site pages may change;
-schema/rate-limit/login/private/deleted cases become `SocialError` messages,
-while unexpected formats remain errors at the caller boundary.
+YouTube search is intentionally Android/host-only because browser CORS blocks the
+needed requests. `youTubeSession` caches one metadata-only session and retries
+creation after failure. It never fetches the player, and no API here exposes
+stream URLs or downloaded media.
 
 ## Browser behavior, routing and UI helpers
 

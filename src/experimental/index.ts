@@ -8,13 +8,9 @@ import { resolveLibrarySetup } from './library/libraryConnect';
 import { newsroomBackup } from './newsroom/storage/backup';
 import { NewsroomButton } from './newsroom/NewsroomButton';
 import { NewsroomScreen } from './newsroom/NewsroomScreen';
-import { privateFeatures } from '@experimental-private';
 import type { Experimental } from './types';
 
-export type { SocialLink, YouTubeDownloadedSection } from './types';
-
 export const experimental: Experimental = {
-  ...privateFeatures,
   HomeButton: ExperimentalButton,
   LibraryConnect: { resolve: resolveLibrarySetup, ScanButton: LibraryScanButton },
   Newsroom: { Screen: NewsroomScreen, HomeButton: NewsroomButton },

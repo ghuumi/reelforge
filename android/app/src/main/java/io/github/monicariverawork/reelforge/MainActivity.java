@@ -13,7 +13,6 @@ import com.getcapacitor.BridgeActivity;
 public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
-        registerPlugin(ReelForgeDownloadPlugin.class);
         registerPlugin(ReelForgeIdentityPlugin.class);
         registerPlugin(ReelForgeLibraryPlugin.class);
         registerPlugin(ReelForgeHttpPlugin.class);

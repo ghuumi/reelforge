@@ -1,12 +1,12 @@
 /**
  * Validation and geometry helpers for the clip-capture/library workflow.
  *
- * This module is deliberately pure: it parses typed ranges and external links, calculates crop
+ * This module is deliberately pure: it parses typed ranges and YouTube links, calculates crop
  * rectangles in normalized coordinates, filters saved clips, and derives source ranges without
  * performing network or media I/O.
  */
 import type { ClipMeta } from '../../types';
-import { clamp, formatClock, formatFullClock, parseTime } from '../shared/util';
+import { clamp, formatClock, parseTime } from '../shared/util';
 
 /** Shortest clip that can be saved, in seconds. */
 export const MIN_CLIP = 0.1;
@@ -33,38 +33,6 @@ export function checkClipRange(startText: string, endText: string, duration: num
   if (end <= start) return { ok: false, field: 'end', error: 'End must be after the start.' };
   if (end - start < MIN_CLIP - 1e-6) return { ok: false, field: 'end', error: 'Make the clip at least 0.1 seconds long.' };
   return { ok: true, start, end };
-}
-
-/** Converts validated section-relative times to original-video times. */
-export function youtubeAbsoluteRange(check: RangeCheck | null, origin = 0): { start: number; end: number } | null {
-  return check?.ok ? { start: check.start + origin, end: check.end + origin } : null;
-}
-
-/** Formats an absolute range for a newly opened full-video download. */
-export function youtubeOpenedRange(wanted: { start: number; end: number } | null): { start: string; end: string } | null {
-  return wanted ? { start: formatFullClock(wanted.start), end: formatFullClock(wanted.end) } : null;
-}
-
-/** Selects a range for a section download, using origin to identify an existing section file. */
-export function youtubeSectionRange(
-  wanted: { start: number; end: number } | null,
-  duration: number,
-  origin?: number,
-): { start: number; end: number } | null {
-  return wanted && (origin !== undefined || (duration > 0 && wanted.end - wanted.start < duration * 0.8)) ? wanted : null;
-}
-
-/** Retains unvalidated text until the downloaded file can provide its duration. */
-export function youtubeBackgroundRange(
-  times: { start: string; end: string },
-  wanted: { start: number; end: number } | null,
-  duration: number,
-): { start: number; end: number; times?: { start: string; end: string } } {
-  if (wanted) return wanted;
-  const resolved = duration > 0 ? checkClipRange(times.start, times.end, duration) : null;
-  return resolved?.ok
-    ? { start: resolved.start, end: resolved.end }
-    : { start: 0, end: duration, times };
 }
 
 // ---------------------------------------------------------------------------
@@ -202,30 +170,6 @@ export function parseYouTubeStart(text: string): number {
   if (/^\d+(\.\d+)?$/.test(t)) return Number(t);
   const m = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/.exec(t);
   return m ? Number(m[1] ?? 0) * 3600 + Number(m[2] ?? 0) * 60 + Number(m[3] ?? 0) : 0;
-}
-
-/** Whether text is an http(s) link to a media file Reelly? can open directly. */
-export function isDirectMediaUrl(text: string): boolean {
-  try {
-    const u = new URL(text.trim());
-    return (
-      (u.protocol === 'https:' || u.protocol === 'http:') &&
-      /\.(mp4|m4v|mov|webm|mkv|mp3|m4a|aac|wav|ogg|opus|flac|jpg|jpeg|png|gif|webp|avif|svg)$/i.test(u.pathname)
-    );
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Whether text is a link pasted without `http(s)://`, such as `example.com/a/b`, rather than a search.
- *
- * It has no spaces, a dotted host whose last label starts with a letter (so `v1.2/x` and IP
- * addresses are not links), an optional port, and a `/` after the host. Single-label hosts like
- * `localhost:8080/x`, a bare `example.com` and `a/b` stay searches.
- */
-export function looksLikeLink(text: string): boolean {
-  return /^(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*(?::\d{1,5})?\/\S*$/i.test(text.trim());
 }
 
 // ---------------------------------------------------------------------------

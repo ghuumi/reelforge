@@ -21,7 +21,7 @@ contracts. Tests remain the executable specification for edge cases and compatib
   eventual export.
 - **Follow a frame:** playhead timeline time -> selected scene items -> media/video
   decode -> `engine/rendering/scene` composition -> WebGL effects -> preview canvas.
-- **Follow a binary file:** import picker/link/native download -> media metadata and
+- **Follow a binary file:** import picker/cloud transfer -> media metadata and
   blob storage -> `MediaAsset` reference on `IndexedDB` -> a project item that stores
   only the asset ID.
 - **Follow a Newsroom take (Experimental):** `Desk` Record -> `Camera` with

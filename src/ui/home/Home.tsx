@@ -24,7 +24,6 @@ import { useApp } from '../../state/app';
 import { drainEditorSaveQueue, flushProjectSaveChecked, toast } from '../../state/editor/store';
 import { readAppWarningPreference, subscribeAppWarnings } from '../../state/appWarnings';
 import { BackupSheet } from '../settings/BackupSheet';
-import { BackgroundDownloadNotice } from '../shared/BackgroundDownloadNotice';
 import { AppWarningChoice } from '../shared/AppWarningChoice';
 import { ClipsLibrary } from '../library/Clips';
 import { Progress, Segmented } from '../shared/common';
@@ -284,7 +283,6 @@ export function Home() {
       </header>
 
       <UpdateNotice />
-      <BackgroundDownloadNotice />
       {recovery && (
         <div className="notice" role="status">
           <RefreshCw size={20} aria-hidden />
