@@ -137,8 +137,7 @@ async function describe(input: RequestInfo | URL, init?: RequestInit) {
   const headers: Record<string, string> = {};
   req.headers.forEach((v, k) => (headers[k] = v));
   // A WebView Request quietly drops headers that browsers set themselves, like User-Agent and Referer.
-  // Networking outside the web view can send them, and YouTube and TikTok check them. Cookies are left to
-  // the cookie jar on that side, which keeps them between requests as a browser would.
+  // Networking outside the web view can send them, while cookies stay in the native cookie jar.
   if (init?.headers)
     new Headers(init.headers).forEach((v, k) => {
       if (k !== 'cookie') headers[k] = v;
@@ -212,12 +211,6 @@ async function hostFetch(host: HostNetwork, input: RequestInfo | URL, init?: Req
   return toResponse(res, url, method);
 }
 
-const lowerCased = (headers: Record<string, unknown>): Record<string, string> => {
-  const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(headers)) out[k.toLowerCase()] = String(v);
-  return out;
-};
-
 function toResponse(res: HostResponse, url: string, method: string): Response {
   const headers = new Headers();
   for (const [k, v] of Object.entries(res.headers)) {
@@ -273,74 +266,6 @@ export function anyFetch(input: RequestInfo | URL, init?: RequestInit): Promise<
   if (host) return hostFetch(host, input, init);
   return isNative() ? nativeFetch(input, init) : fetch(input, init);
 }
-
-/** Minimal transport request accepted by `nativeNet`. */
-export interface HttpRequest {
-  method?: 'GET' | 'POST';
-  headers?: Record<string, string>;
-  body?: string;
-  signal?: AbortSignal;
-}
-
-/** Normalized text response, after redirects and with cookie/header spelling made predictable. */
-export interface HttpTextResponse {
-  status: number;
-  /** after redirects */
-  url: string;
-  /** lower-case names; repeated headers joined with ", " */
-  headers: Record<string, string>;
-  text: string;
-}
-
-/** Cookie-keeping network access for text pages and byte ranges, outside browser CORS. */
-export interface NativeNet {
-  /** a request whose body is read as text; cookies are kept between requests */
-  text(url: string, init?: HttpRequest): Promise<HttpTextResponse>;
-  /** a request whose body is read as bytes */
-  bytes(url: string, init?: HttpRequest): Promise<Response>;
-}
-
-/**
- * Networking in the Android app, or through the app that hosts Reelly?, that isn't limited by browser
- * CORS. Both keep cookies between requests on their own, as a browser would (Android through the cookie
- * manager Capacitor installs).
- */
-export const nativeNet: NativeNet = {
-  /**
-   * Reads a page/API response as text through Android networking.
-   *
-   * Redirected URLs and normalized headers are retained. Cookies stay in Capacitor's cookie jar;
-   * the caller passes no credentials or token through Reelly? servers.
-   */
-  async text(url, init = {}) {
-    const host = hostNetwork();
-    if (host) {
-      const res = await host.request({ url, method: init.method ?? 'GET', headers: init.headers ?? {}, body: init.body }, init.signal);
-      const text = res.body ? await new Response(res.body).text() : '';
-      return { status: res.status, url: res.url || url, headers: lowerCased(res.headers), text };
-    }
-    if (!isNative()) throw new TypeError('Only an app can reach this site, not a browser.');
-    throwIfAborted(init.signal, 'Aborted');
-    const res = await CapacitorHttp.request({
-      url,
-      method: init.method ?? 'GET',
-      headers: init.headers ?? {},
-      data: init.body,
-      responseType: 'text',
-      shouldEncodeUrlParams: false,
-      connectTimeout: 20_000,
-      readTimeout: 60_000,
-    });
-    throwIfAborted(init.signal, 'Aborted');
-    const data: unknown = res.data;
-    return { status: res.status, url: res.url || url, headers: lowerCased(res.headers ?? {}), text: typeof data === 'string' ? data : JSON.stringify(data ?? '') };
-  },
-  bytes: (url, init = {}) => {
-    const request = { method: init.method, headers: init.headers, body: init.body, signal: init.signal };
-    const host = hostNetwork();
-    return host ? hostFetch(host, url, request) : nativeFetch(url, request);
-  },
-};
 
 /** Bytes per write when handing files to the native side (base64 grows them by a third). */
 const WRITE_CHUNK = 3 * 1024 * 1024;

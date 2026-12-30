@@ -358,9 +358,7 @@ by procedural effects and soundbite fallback paths.
 ## Other file workflows
 
 - `encodeClip` trims and transcodes video or audio, applying video crop and
-  available video/audio codecs (or WAV audio fallback). `muxStreams` instead
-  copies encoded packet sources from picture-only and sound-only downloads
-  without re-encoding.
+  available video/audio codecs (or WAV audio fallback).
 - `encodeSoundbite` creates a one-track project around an extracted audio item,
   so it can reuse `AudioMixer` and preserve normal source-time behavior.
 - `renderSfx` schedules a definition into an `OfflineAudioContext`; `importSfx`
@@ -474,7 +472,7 @@ state or a rejected promise.
 ### Standalone media utilities
 
 - [`export/clip.ts`](../../src/engine/export/clip.ts): `ClipJob`, `ClipResult`, `ClipError`,
-  `encodeClip`, `muxStreams`, `posterFrame`
+  `encodeClip`, `posterFrame`
 - [`audio/soundbite.ts`](../../src/engine/audio/soundbite.ts): `SoundbiteCheck`,
   `checkSoundbite`, `tidyTime`, `suggestSoundbite`, `NoSoundError`,
   `encodeSoundbite`

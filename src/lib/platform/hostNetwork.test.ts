@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { registerHostNetwork, type HostRequest, type HostResponse } from '../hostNetwork';
-import { anyFetch, nativeNet } from './native';
+import { anyFetch } from './native';
 import { canUseYouTubeApi } from '../youtube';
 
 const bytes = (...values: number[] | string[]) => (typeof values[0] === 'string' ? new TextEncoder().encode(values.join('')) : new Uint8Array(values as number[]));
@@ -123,56 +123,8 @@ describe('networking through the app that hosts Reelly?', () => {
   });
 });
 
-describe('TikTok and Instagram requests through the host', () => {
-  it('reads a text response with the final address and every header, cookies included', async () => {
-    const seen = fakeHost(() => ({
-      status: 200,
-      url: 'https://www.instagram.com/p/abc/',
-      headers: { 'Set-Cookie': 'csrftoken=tok; Path=/, mid=1; Path=/', 'content-type': 'text/html; charset=utf-8' },
-      body: stream(bytes(0x3c, 0x68, 0xc3), bytes(0xa9, 0x3e)),
-    }));
-    const ctl = new AbortController();
-    const page = await nativeNet.text('https://instagram.com/p/abc', {
-      method: 'POST',
-      headers: { 'User-Agent': 'Desktop browser', 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: 'a=1',
-      signal: ctl.signal,
-    });
-    expect(seen[0]!.req).toEqual({
-      url: 'https://instagram.com/p/abc',
-      method: 'POST',
-      headers: { 'User-Agent': 'Desktop browser', 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: 'a=1',
-    });
-    expect(seen[0]!.signal).toBe(ctl.signal);
-    expect(page).toEqual({
-      status: 200,
-      url: 'https://www.instagram.com/p/abc/',
-      headers: { 'set-cookie': 'csrftoken=tok; Path=/, mid=1; Path=/', 'content-type': 'text/html; charset=utf-8' },
-      text: '<hé>',
-    });
-  });
-
-  it('reads an empty text response as empty text', async () => {
-    fakeHost(() => ({ status: 204, body: null }));
-    expect((await nativeNet.text('https://v.example/a')).text).toBe('');
-  });
-
-  it('downloads bytes through the host, with the range it asked for', async () => {
-    const seen = fakeHost(() => ({ status: 206, headers: { 'content-range': 'bytes 0-4/10', 'content-type': 'video/mp4' }, body: stream(bytes('12345')) }));
-    const res = await nativeNet.bytes('https://v.example/clip.mp4', { headers: { Range: 'bytes=0-4' } });
-    expect(seen[0]!.req.headers).toMatchObject({ range: 'bytes=0-4' });
-    expect([res.status, res.headers.get('content-range'), res.headers.get('content-type')]).toEqual([206, 'bytes 0-4/10', 'video/mp4']);
-    expect(new TextDecoder().decode(await res.arrayBuffer())).toBe('12345');
-  });
-
-  it('refuses in a browser, with no host and no app', async () => {
-    await expect(nativeNet.text('https://www.tiktok.com/')).rejects.toThrow(TypeError);
-  });
-});
-
 describe('what a host switches on', () => {
-  it('turns on YouTube search and download only while a host is registered', () => {
+  it('turns on YouTube search only while a host is registered', () => {
     expect(canUseYouTubeApi()).toBe(false);
     registerHostNetwork({ request: async () => Promise.reject(new TypeError('unused')) });
     expect(canUseYouTubeApi()).toBe(true);

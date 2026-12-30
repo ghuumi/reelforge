@@ -104,13 +104,17 @@ describe('Android data origin', () => {
     expect(manifest).toMatch(/<application[^>]*android:hasFragileUserData="true"/);
   });
 
-  it('registers system-owned downloads and their completion recovery', () => {
-    const manifest = read('android/app/src/main/AndroidManifest.xml');
+  it('registers the native library bridge', () => {
     const activity = read(`${JAVA_DIR}/MainActivity.java`);
-    expect(manifest).toContain('android:name=".BackgroundDownloadReceiver"');
-    expect(manifest).toContain('android:name="android.permission.POST_NOTIFICATIONS"');
-    expect(activity).toContain('registerPlugin(ReelForgeDownloadPlugin.class)');
     expect(activity).toContain('registerPlugin(ReelForgeLibraryPlugin.class)');
+  });
+
+  // Updating keeps the retired downloader's jobs and files, and no screen is left that could cancel them.
+  it('cleans up after the retired background downloader', () => {
+    expect(read(`${JAVA_DIR}/MainActivity.java`)).toContain('LegacyBackgroundDownloadMigration.run(app)');
+    const cleanup = read(`${JAVA_DIR}/LegacyBackgroundDownloadMigration.java`);
+    expect(cleanup).toContain('PREFERENCES = "reelforge_downloads"');
+    expect(cleanup).toContain('downloads.remove(ids)');
   });
 
   it('routes Android Back and opens app settings for the installed package', () => {

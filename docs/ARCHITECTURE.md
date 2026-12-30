@@ -72,7 +72,8 @@ keyboard tracking, registers the PWA update bridge only for browser builds and m
 
 - `Home`: project, clip, storage-account and appearance management, with entries
   to the camera and the cloud file explorer;
-- `Studio`: external/direct-media viewing, cropping, clipping and background removal;
+- `Studio`: local/screen-recording clipping, cropping and background removal, with
+  YouTube playback and time marking but no platform-media download;
 - `Editor`: one opened project and its interactive timeline;
 - `Camera`: full-screen in-app recording that starts a project; and
 - `Cloud`: the file explorer for the connected Azure container.
@@ -215,7 +216,8 @@ terminal errors back to task/toast state.
 Import and Studio both produce ordinary media assets; the remainder of the editor
 does not depend on where footage came from. The flow is:
 
-1. accept a device file, direct URL, YouTube result (or, in Reelly? Experimental, a social-platform download);
+1. accept a local device/cloud file or a screen recording; YouTube can be opened
+   separately for playback and time marking;
 2. inspect container/track metadata and codec capability;
 3. persist the original blob and a `MediaAsset` record;
 4. construct a timed item referencing the asset, or save a clip range to the
@@ -411,11 +413,13 @@ Android's `MainActivity` is a `BridgeActivity` with no separate native editor. T
 origin, package ID and app build variants are treated as persistence invariants:
 changing the origin would isolate old IndexedDB data, and changing the package
 identity would prevent in-place APK updates.
+Because updates keep app data, `LegacyBackgroundDownloadMigration` runs at launch to cancel the
+retired background downloader's jobs and remove their files and preferences.
 
 ## Privacy and failure boundaries
 
-Media remains local. Network access is limited to app/model resources and explicit
-link/social search/download flows chosen by the user. Captions and automatic subject
+Media remains local. Network access is limited to app/model resources, YouTube
+search/details, and explicit cloud transfers chosen by the user. Captions and automatic subject
 cutouts download model files but process the creator's frames locally. On the camera
 screen the camera and microphone are in use only while it is open, and frames, sound
 and takes stay on the device, as do the Newsroom's scripts and takes. Listing and

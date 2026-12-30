@@ -16,11 +16,9 @@
     "noFallthroughCasesInSwitch": true,
     "types": ["vite/client", "vite-plugin-pwa/client"],
     // Type-checked against the experimental build's section; vite.config.ts swaps in src/experimental/off.ts,
-    // which has the same shape, for every other build. `@experimental-private` is the downloaders' folder when a
-    // checkout has it (src/experimental/private, not in this repository) and an all-null stub when it doesn't.
+    // which has the same shape, for every other build.
     "paths": {
-      "@experimental": ["./src/experimental/index.ts"],
-      "@experimental-private": ["./src/experimental/private/index.ts", "./src/experimental/privateOff.ts"]
+      "@experimental": ["./src/experimental/index.ts"]
     }
   },
   "include": ["src", "vite.config.ts"]

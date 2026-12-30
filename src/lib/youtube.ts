@@ -3,13 +3,11 @@
  * own networking (see hostNetwork.ts). Browsers block these requests (CORS), so in a browser only
  * watching through YouTube's own player is available.
  *
- * This module never downloads a video and never asks for YouTube's player code, so it has nothing to
- * unscramble stream addresses with. Downloading lives in a private repository (see src/experimental/README.md) and
- * reaches the rest of the app only through `@experimental`.
+ * This module never downloads a video or asks for YouTube's player code.
  */
 import type { Innertube } from 'youtubei.js/agnostic';
 import { hasHostNetwork } from './platform/hostNetwork';
-import { anyFetch, isNative } from './native';
+import { anyFetch, isNative } from './platform/native';
 
 /** Search/details metadata normalized from youtubei.js into app-safe plain data. */
 export interface YtVideo {
@@ -25,61 +23,39 @@ export interface YtVideo {
 /** Expected connection, playability, or format failure whose message is suitable for UI. */
 export class YouTubeError extends Error {}
 
-/** Indicates that native or host networking required by search/download is available. */
+/** Indicates that native or host networking required by search is available. */
 export const canUseYouTubeApi = (): boolean => isNative() || hasHostNetwork();
 
-/** How a session gets YouTube's player code. Only the experimental downloader supplies one. */
-export interface YouTubeSessionOptions {
-  /** Runs the player's signature code somewhere isolated and returns what it returns. Asking for it makes the session fetch the player. */
-  evaluate?: (code: string) => Promise<Record<string, unknown>>;
-}
-
-/**
- * Shared lazy Innertube sessions; one without the player, one with it (`ready` once it has started). A failed
- * session is dropped so the next action can retry.
- */
-const sessions: { plain: Promise<Innertube> | null; player: Promise<Innertube> | null; ready: Innertube | null } = { plain: null, player: null, ready: null };
+/** A failed session is dropped so the next action can retry. */
+let session: Promise<Innertube> | null = null;
 
 /**
  * Creates or returns the YouTube client.
  *
  * `youtubei.js` supplies page/session state and `anyFetch` performs requests through Capacitor or a
- * host app. Without `evaluate`, no player is fetched: search and details need none. With it, the session
- * can also read stream addresses. A caller that doesn't need the player reuses the player session only once
- * it has started, so it never waits on or fails with one that is still starting.
+ * host app. Search and details do not need YouTube's player, so none is fetched.
  */
-export function youTubeSession({ evaluate }: YouTubeSessionOptions = {}): Promise<Innertube> {
+export function youTubeSession(): Promise<Innertube> {
   if (!canUseYouTubeApi()) {
-    return Promise.reject(new YouTubeError(evaluate ? 'Searching and downloading from YouTube works in the Android app.' : 'Searching YouTube works in the Android app.'));
+    return Promise.reject(new YouTubeError('Searching YouTube works in the Android app.'));
   }
-  const key = evaluate ? 'player' : 'plain';
-  const existing = evaluate ? sessions.player : sessions.ready ? Promise.resolve(sessions.ready) : sessions.plain;
-  if (existing) return existing;
+  if (session) return session;
   const created = (async () => {
-    const { Innertube, Platform } = await import('youtubei.js/web');
-    if (evaluate) {
-      Platform.shim.eval = (data, env) =>
-        evaluate(`${data.output}\nreturn process(${JSON.stringify(env.n ?? '')}, ${JSON.stringify(env.sp ?? '')}, ${JSON.stringify(env.sig ?? '')});`);
-    }
+    const { Innertube } = await import('youtubei.js/web');
     // The session comes from YouTube: with a visitor ID made up on the phone, YouTube answers most
     // videos with "Sign in to confirm you're not a bot". When YouTube can't be reached, the next search
     // asks again instead of keeping a made-up one.
     try {
-      return await Innertube.create({ fetch: anyFetch, retrieve_player: !!evaluate, generate_session_locally: false, fail_fast: true });
+      return await Innertube.create({ fetch: anyFetch, retrieve_player: false, generate_session_locally: false, fail_fast: true });
     } catch (e) {
       console.warn('Could not start a YouTube session', e);
       throw new YouTubeError('Couldn’t reach YouTube. Check your connection and try again.');
     }
   })();
-  sessions[key] = created;
-  created.then(
-    (client) => {
-      if (key === 'player' && sessions.player === created) sessions.ready = client;
-    },
-    () => {
-      if (sessions[key] === created) sessions[key] = null;
-    },
-  );
+  session = created;
+  void created.catch(() => {
+    if (session === created) session = null;
+  });
   return created;
 }
 
