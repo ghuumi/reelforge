@@ -1,7 +1,6 @@
 /**
  * Creates standalone clips with Mediabunny and generates media-library posters.
- * Re-encoding is reserved for operations that require exact trimming/cropping;
- * downloaded picture and sound streams are otherwise packet-muxed without loss.
+ * Re-encoding is reserved for operations that require exact trimming/cropping.
  */
 import {
   ALL_FORMATS,
@@ -9,10 +8,6 @@ import {
   BufferTarget,
   canEncodeAudio,
   Conversion,
-  EncodedAudioPacketSource,
-  EncodedPacket,
-  EncodedPacketSink,
-  EncodedVideoPacketSource,
   Input,
   Mp4OutputFormat,
   getFirstEncodableVideoCodec,
@@ -175,69 +170,6 @@ async function run(conversion: Conversion, job: ClipJob): Promise<void> {
     throwIfAborted(job.signal);
   } finally {
     job.signal?.removeEventListener('abort', abort);
-  }
-}
-
-/**
- * Packet-muxes a picture-only download with an optional sound-only download.
- *
- * Decoder configs and track rotation are copied to the MP4, while encoded
- * packets pass through without decode/re-encode. Cancellation is checked for
- * every packet. A partial output is cancelled and both demuxer inputs are
- * disposed if any step fails.
- *
- * `origin` shifts every timestamp earlier, so a downloaded section that begins mid-video starts at
- * zero. Either input may be missing, but not both; sound alone is written as M4A.
- */
-export async function muxStreams(videoBlob: Blob | null, audioBlob: Blob | null, signal?: AbortSignal, origin = 0): Promise<Blob> {
-  if (!videoBlob && !audioBlob) throw new ClipError('There is nothing to join.');
-  const vIn = videoBlob ? new Input({ formats: ALL_FORMATS, source: new BlobSource(videoBlob) }) : null;
-  const aIn = audioBlob ? new Input({ formats: ALL_FORMATS, source: new BlobSource(audioBlob) }) : null;
-  const shift = (packet: EncodedPacket) => (origin ? packet.clone({ timestamp: Math.max(0, packet.timestamp - origin) }) : packet);
-  const output = new Output({ format: new Mp4OutputFormat({ fastStart: 'in-memory' }), target: new BufferTarget() });
-  let finished = false;
-  try {
-    const vTrack = vIn ? await vIn.getPrimaryVideoTrack() : null;
-    const aTrack = aIn ? await aIn.getPrimaryAudioTrack() : null;
-    const vCodec = vTrack ? await vTrack.getCodec() : null;
-    const aCodec = aTrack ? await aTrack.getCodec() : null;
-    if (videoBlob && (!vTrack || !vCodec)) throw new ClipError('The downloaded video has no picture.');
-    if (!videoBlob && !aCodec) throw new ClipError('The downloaded file has no sound.');
-    const vSource = vTrack && vCodec ? new EncodedVideoPacketSource(vCodec) : null;
-    if (vSource && vTrack) output.addVideoTrack(vSource, { rotation: await vTrack.getRotation() });
-    const aSource = aTrack && aCodec ? new EncodedAudioPacketSource(aCodec) : null;
-    if (aSource) output.addAudioTrack(aSource);
-    await output.start();
-
-    let first = true;
-    if (vSource && vTrack) {
-      const vConfig = await vTrack.getDecoderConfig();
-      for await (const packet of new EncodedPacketSink(vTrack).packets()) {
-        throwIfAborted(signal);
-        await vSource.add(shift(packet), first && vConfig ? { decoderConfig: vConfig } : undefined);
-        first = false;
-      }
-      vSource.close();
-    }
-    if (aSource && aTrack) {
-      const aConfig = await aTrack.getDecoderConfig();
-      first = true;
-      for await (const packet of new EncodedPacketSink(aTrack).packets()) {
-        throwIfAborted(signal);
-        await aSource.add(shift(packet), first && aConfig ? { decoderConfig: aConfig } : undefined);
-        first = false;
-      }
-      aSource.close();
-    }
-    await output.finalize();
-    finished = true;
-    const buffer = output.target.buffer;
-    if (!buffer) throw new ClipError('Joining the download produced no data.');
-    return new Blob([buffer], { type: vSource ? 'video/mp4' : 'audio/mp4' });
-  } finally {
-    if (!finished) await output.cancel().catch(() => undefined);
-    vIn?.dispose();
-    aIn?.dispose();
   }
 }
 

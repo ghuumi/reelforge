@@ -6,7 +6,6 @@ import {
   cropForAspect,
   cropPixels,
   filterClips,
-  isDirectMediaUrl,
   isFullCrop,
   looksLikeLink,
   moveCrop,
@@ -15,10 +14,6 @@ import {
   resizeCrop,
   timeStamp,
   uniqueName,
-  youtubeAbsoluteRange,
-  youtubeBackgroundRange,
-  youtubeOpenedRange,
-  youtubeSectionRange,
 } from './clip';
 
 describe('checkClipRange', () => {
@@ -40,50 +35,6 @@ describe('checkClipRange', () => {
 
   it('snaps an end just past the source to its end', () => {
     expect(checkClipRange('50', '60.6', 60)).toEqual({ ok: true, start: 50, end: 60 });
-  });
-});
-
-describe('youtubeAbsoluteRange', () => {
-  it('converts a section-relative selection to original video times', () => {
-    expect(youtubeAbsoluteRange(checkClipRange('5', '10', 20), 60)).toEqual({ start: 65, end: 70 });
-    expect(youtubeAbsoluteRange(checkClipRange('', '', 10), 60)).toEqual({ start: 60, end: 70 });
-    expect(youtubeAbsoluteRange(checkClipRange('bad', '10', 20), 60)).toBeNull();
-    expect(youtubeAbsoluteRange(null)).toBeNull();
-  });
-});
-
-describe('youtubeOpenedRange', () => {
-  it('keeps full downloads on the original absolute section range', () => {
-    expect(youtubeOpenedRange({ start: 65, end: 70 })).toEqual({ start: '00:01:05', end: '00:01:10' });
-    expect(youtubeOpenedRange(null)).toBeNull();
-  });
-});
-
-describe('youtubeBackgroundRange', () => {
-  it('uses the prepared duration and typed times when source metadata was unavailable', () => {
-    expect(youtubeBackgroundRange({ start: '', end: '' }, null, 120)).toEqual({ start: 0, end: 120 });
-    expect(youtubeBackgroundRange({ start: '1:00', end: '' }, null, 120)).toEqual({ start: 60, end: 120 });
-    expect(youtubeBackgroundRange({ start: '5', end: '10' }, null, 120)).toEqual({ start: 5, end: 10 });
-  });
-
-  it('retains absolute validated ranges and unvalidated input', () => {
-    expect(youtubeBackgroundRange({ start: '5', end: '10' }, { start: 65, end: 70 }, 10)).toEqual({ start: 65, end: 70 });
-    expect(youtubeBackgroundRange({ start: '5', end: '' }, null, 0)).toEqual({ start: 0, end: 0, times: { start: '5', end: '' } });
-    expect(youtubeBackgroundRange({ start: 'bad', end: '' }, null, 120)).toEqual({ start: 0, end: 120, times: { start: 'bad', end: '' } });
-  });
-});
-
-describe('youtubeSectionRange', () => {
-  it('keeps section files eligible even when the selection covers the local file', () => {
-    expect(youtubeSectionRange({ start: 60, end: 70 }, 10, 60)).toEqual({ start: 60, end: 70 });
-    expect(youtubeSectionRange({ start: 0, end: 10 }, 10, 0)).toEqual({ start: 0, end: 10 });
-    expect(youtubeSectionRange(null, 10, 60)).toBeNull();
-  });
-
-  it('retains the duration threshold for full sources', () => {
-    expect(youtubeSectionRange({ start: 60, end: 70 }, 100)).toEqual({ start: 60, end: 70 });
-    expect(youtubeSectionRange({ start: 0, end: 80 }, 100)).toBeNull();
-    expect(youtubeSectionRange({ start: 0, end: 10 }, 0)).toBeNull();
   });
 });
 
@@ -180,25 +131,8 @@ describe('links', () => {
     expect(parseYouTubeStart('https://youtube.com/watch?v=dQw4w9WgXcQ')).toBe(0);
   });
 
-  it('recognizes direct media links', () => {
-    expect(isDirectMediaUrl('https://example.com/a/b.mp4')).toBe(true);
-    expect(isDirectMediaUrl('https://example.com/song.MP3?x=1')).toBe(true);
-    expect(isDirectMediaUrl('https://example.com/reaction.GIF')).toBe(true);
-    expect(isDirectMediaUrl('https://example.com/still.webp?size=large')).toBe(true);
-    expect(isDirectMediaUrl('https://example.com/title.svg')).toBe(true);
-    expect(isDirectMediaUrl('https://example.com/page')).toBe(false);
-    expect(isDirectMediaUrl('file:///x.mp4')).toBe(false);
-  });
-
   it('tells a link pasted without https:// from a search', () => {
-    for (const s of [
-      'tiktok.com/@a/video/7000000000000000000',
-      'vm.tiktok.com/ZMabc123/',
-      'www.instagram.com/reel/abc/',
-      'example.com/a/b',
-      ' example.com:8080/x?y=1 ',
-    ])
-      expect(looksLikeLink(s)).toBe(true);
+    for (const s of ['example.com/a/b', 'www.example.com/reel/abc/', ' example.com:8080/x?y=1 ']) expect(looksLikeLink(s)).toBe(true);
     for (const s of ['cats', 'cats and dogs', 'example.com', 'a/b', 'v1.2/x', '192.168.0.1/x', 'localhost:8080/x', 'AC/DC live', 'example.com/a b', ''])
       expect(looksLikeLink(s)).toBe(false);
   });

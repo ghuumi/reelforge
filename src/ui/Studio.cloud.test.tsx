@@ -1,5 +1,7 @@
 import { Children, isValidElement, type ReactElement, type ReactNode } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { posterFrame } from '../engine/export/clip';
+import { listClips, putClip } from '../lib/db';
 import { pickFiles } from '../lib/platform/device';
 import { probe } from '../lib/media';
 import { takeStudioSource } from '../lib/navigation/route';
@@ -29,11 +31,23 @@ vi.mock('react', async (original) => ({
   },
 }));
 vi.mock('../lib/media', async (original) => ({ ...await original<typeof import('../lib/media')>(), probe: vi.fn() }));
+vi.mock('../engine/export/clip', async (original) => ({
+  ...await original<typeof import('../engine/export/clip')>(),
+  posterFrame: vi.fn(async () => new Blob(['poster'], { type: 'image/jpeg' })),
+}));
 vi.mock('../lib/platform/native', async (original) => ({ ...await original<typeof import('../lib/platform/native')>(), isNative: () => harness.native }));
-vi.mock('../lib/platform/device', async (original) => ({ ...await original<typeof import('../lib/platform/device')>(), pickFiles: vi.fn(async () => []) }));
-vi.mock('../lib/db', () => ({ listFolders: vi.fn(async () => []) }));
+vi.mock('../lib/platform/device', async (original) => ({
+  ...await original<typeof import('../lib/platform/device')>(),
+  acquireWakeLock: vi.fn(async () => ({ release: vi.fn() })),
+  pickFiles: vi.fn(async () => []),
+}));
+vi.mock('../lib/db', () => ({
+  listClips: vi.fn(async () => []),
+  listFolders: vi.fn(async () => []),
+  putClip: vi.fn(async () => undefined),
+  requestPersistence: vi.fn(),
+}));
 vi.mock('../lib/navigation/route', () => ({ goHome: vi.fn(), takeStudioSource: vi.fn() }));
-vi.mock('../lib/platform/backgroundDownload', () => ({ canBackgroundDownload: () => false }));
 vi.mock('../lib/platform/hostNetwork', () => ({ hasHostNetwork: () => false }));
 vi.mock('../lib/youtube', async (original) => ({
   ...await original<typeof import('../lib/youtube')>(),
@@ -112,7 +126,7 @@ it('rejects cloud sources in public AssetAndy', () => {
   expect(probe).not.toHaveBeenCalled();
 });
 
-it('opens a screen recording as a video clip and lets the user import another', async () => {
+it('saves the full screen recording to the library without clipping controls and lets the user import another', async () => {
   const asset = {
     id: 'm1', name: 'Screen recording.webm', mime: 'video/webm', size: 10, duration: 2, width: 300, height: 150,
     hasAudio: false, canDecodeVideo: true, canDecodeAudio: false, createdAt: 0, kind: 'video' as const,
@@ -122,8 +136,24 @@ it('opens a screen recording as a video clip and lets the user import another', 
   render();
   await vi.waitFor(() => {
     render();
-    find((node) => node.type === 'button' && Children.toArray(node.props.children).includes('Save video clip'));
+    find((node) => node.type === 'button' && Children.toArray(node.props.children).includes('Save full recording'));
   });
+  expect(nodes.some((node) => node.props['aria-label'] === 'Start time, hours minutes seconds')).toBe(false);
+  expect(nodes.some((node) => node.props['aria-label'] === 'Crop shape')).toBe(false);
+
+  find((node) => node.type === 'button' && Children.toArray(node.props.children).includes('Save full recording')).onClick!();
+  await vi.waitFor(() => expect(putClip).toHaveBeenCalledOnce());
+  expect(listClips).toHaveBeenCalled();
+  expect(posterFrame).toHaveBeenCalledWith(expect.any(File), 0.5);
+  expect(putClip).toHaveBeenCalledWith(expect.objectContaining({
+    meta: expect.objectContaining({
+      kind: 'video',
+      duration: 2,
+      start: 0,
+      end: 2,
+    }),
+    blob: expect.any(File),
+  }));
 
   const next = new File(['video'], 'Second recording.webm', { type: asset.mime });
   vi.mocked(pickFiles).mockResolvedValueOnce([next]);

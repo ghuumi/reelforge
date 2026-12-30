@@ -540,8 +540,6 @@ export function isClipMeta(v: unknown): v is ClipMeta {
     isNum(v.end) &&
     isNum(v.createdAt) &&
     optStr(v.source) &&
-    optStr(v.youtubeId) &&
-    optStr(v.sourceUrl) &&
     (v.backgroundRemoval === undefined || isBackgroundRemoval(v.backgroundRemoval))
   );
 }

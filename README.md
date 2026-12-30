@@ -19,7 +19,7 @@ A full video editor for content creators that runs on your phone. Edit, caption 
 
 ## Install it on your phone
 
-- **Android app (Samsung and other Android phones):** on the phone, open the [Latest Android app release](https://github.com/ghuumi/reelforge/releases/tag/android-latest) and tap **ReelForge.apk**. Open the downloaded file and tap **Install**. The first time, Android asks you to allow installs from your browser (on Samsung: **Settings → Apps → Special access → Install unknown apps**). New versions install right over the old one and keep your projects and clips, so don't uninstall first (see [Updating the Android app](#updating-the-android-app)). Only the Android app, and a desktop app that hosts Reelly? with its own networking (see [Hosting Reelly? in another app](#hosting-reelly-in-another-app)), can search YouTube. Downloading from YouTube, TikTok and Instagram is only in [Reelly? Experimental](#experimental-features).
+- **Android app (Samsung and other Android phones):** on the phone, open the [Latest Android app release](https://github.com/ghuumi/reelforge/releases/tag/android-latest) and tap **ReelForge.apk**. Open the downloaded file and tap **Install**. The first time, Android asks you to allow installs from your browser (on Samsung: **Settings → Apps → Special access → Install unknown apps**). New versions install right over the old one and keep your projects and clips, so don't uninstall first (see [Updating the Android app](#updating-the-android-app)). Only the Android app, and a desktop app that hosts Reelly? with its own networking (see [Hosting Reelly? in another app](#hosting-reelly-in-another-app)), can search YouTube.
 - **iPhone:** open the link in Safari, tap **Share**, then **Add to Home Screen**.
 - **Android, desktop or any browser:** open the link in Chrome, tap the **⋮** menu, then **Install app** (or **Add to Home screen**).
 
@@ -70,7 +70,7 @@ In the camera, apply a look before or during a take. The recording includes the 
 
 ## AssetAndy
 
-Tap **AssetAndy** on the home screen to collect and clip assets. Public builds use screen recordings: record a tab, window or screen in a supported browser, or use Android's in-app screen recorder, then mark the moments you want to save. The floating **Stop and use** button stops recording and opens it in AssetAndy; Android also provides a stop action in its recording notification.
+Tap **AssetAndy** on the home screen to collect screen recordings. The Based Edition records a tab, window or screen in a supported browser, or uses Android's in-app screen recorder, then saves the full recording to the library. The floating **Stop and use** button stops recording and opens it in AssetAndy; Android also provides a stop action in its recording notification.
 
 **Screenshots:** tap the scissors button (or **Take screenshot**) to snip the screen. In a browser, choose what to share; on Android, open what you want within 5 seconds, then return to Reelly?. Drag over the area you want, or use the labeled percentage inputs to choose it with a keyboard, and tap **Save screenshot** to save a PNG (on Android, to `Documents/ReelForge`).
 
@@ -78,11 +78,11 @@ Tap **AssetAndy** on the home screen to collect and clip assets. Public builds u
 
 If in-app screen recording is unavailable, use your device's screen recorder and choose **Import a screen recording**. To open another recording, tap the folder button in the AssetAndy header. The picker accepts video files only. Screen recordings can contain sensitive or third-party material; only record content you own or have permission to use. Screen recording does not change the permissions or terms that apply to the material.
 
-Play the recording and tap **Now** to mark the start and end, or enter the times. Choose a crop shape, name the clip, select a folder and save it to your library. Reelly? Experimental is a separate build with additional collection features.
+In the Based Edition, name the recording, select a folder and save the complete video to the Clips library. The Experimental build keeps local clipping tools, including time ranges, crop and background removal.
 
 Saved clips appear under **Clips** on the home screen. There you can make folders, filter by video or audio, search, play, share, save to the device (Documents/ReelForge in the Android app), rename, move, delete, or open a clip in a new editing project. While you edit, the same clips are in **My clips** (see below).
 
-Only download and clip videos you own or have permission to use, and follow the Terms of Service of YouTube, TikTok and Instagram. These sites change how they serve videos from time to time, so searches or downloads may stop working until the app is updated.
+Only record and clip material you own or have permission to use.
 
 ## Record with the camera
 
@@ -190,14 +190,14 @@ Good to know:
 
 ## Experimental features
 
-Features that are still being tried live in the **Experimental features** section, [`src/experimental`](src/experimental). Only a separate Android app, **Reelly? Experimental**, contains them. The website and the public `ReelForge.apk` don't: their builds stop if any experimental code would end up in them. This repository is public, so the code itself can still be read here. Downloading from YouTube, TikTok and Instagram is the exception: that code is in the private `reelforge-private` repository, and the Experimental build clones it into `src/experimental/private` (see the README there). The public app keeps YouTube search, details and playback.
+Features that are still being tried live in the **Experimental features** section, [`src/experimental`](src/experimental). Only a separate Android app, **Reelly? Experimental**, contains them. The website and the public `ReelForge.apk` don't: their builds stop if any experimental code would end up in them. Every feature in the section is built from this repository. The Experimental AssetAndy can clip local files, screen recordings, camera snippets and cloud imports, while the Based Edition saves complete screen recordings only.
 
 - **Get the app:** sign in to your website's admin section and tap **Download** under **Reelly? experimental**. It installs next to Reelly? with its own active IndexedDB and package-owned recovery directory. Transfer projects between the apps with a saved, shared or cloud backup; Android does not grant their `Directory.Documents` snapshots automatic cross-package access. Each new build keeps the established Experimental package so it installs over the one before it.
 - **See what's in it:** tap the flask at the top of its home screen.
 - **Try it on your computer:** run `npm run dev:experimental`.
 - **Add a feature:** see [`src/experimental/README.md`](src/experimental/README.md).
 
-`.github/workflows/experimental.yml` builds the app on every push to `main`. It's signed with the same permanent key as Reelly?, and the workflow checks that its package stays at `io.github.monicariverawork.reelforge.experimental`, the identity used by existing Experimental installs. New builds therefore update over them instead of creating another copy. The APK never goes into a release or a workflow artifact, because both would be public here. Instead the workflow uploads it to a private Azure Storage container, which your website's deployment creates. Each run keeps versioned APK and JSON blobs named after the app version (for example, `ReelForge-Experimental-1.42-experimental.apk`) and also refreshes the fixed `ReelForge-Experimental.apk` and `ReelForge-Experimental.json` names used as the website's latest aliases. It signs in to Azure with a federated credential: GitHub vouches for the run, so no password or key is stored here. Azure accepts it only from jobs in this repository's `experimental` environment, and it can write to that one container and nothing else. The run clones the private downloaders for the build, keeps their test and build output out of this public log, and records their commit, as well as this one, in each build's details.
+`.github/workflows/experimental.yml` builds the app on every push to `main`. It's signed with the same permanent key as Reelly?, and the workflow checks that its package stays at `io.github.monicariverawork.reelforge.experimental`, the identity used by existing Experimental installs. New builds therefore update over them instead of creating another copy. The APK never goes into a release or a workflow artifact, because both would be public here. Instead the workflow uploads it to a private Azure Storage container, which your website's deployment creates. Each run keeps versioned APK and JSON blobs named after the app version (for example, `ReelForge-Experimental-1.42-experimental.apk`) and also refreshes the fixed `ReelForge-Experimental.apk` and `ReelForge-Experimental.json` names used as the website's latest aliases. It signs in to Azure with a federated credential: GitHub vouches for the run, so no password or key is stored here. Azure accepts it only from jobs in this repository's `experimental` environment, and it can write to that one container and nothing else.
 
 To set it up, once:
 
@@ -230,7 +230,7 @@ The old address, `https://ghuumiruma.github.io`, is a separate Pages site in `Gh
 
 ### Android app
 
-The Android app wraps the same web app with [Capacitor](https://capacitorjs.com). Native networking lets it reach YouTube, which browsers block, and Android's system downloader keeps resolved video/audio transfers running when the WebView is closed.
+The Android app wraps the same web app with [Capacitor](https://capacitorjs.com). Native networking lets it reach YouTube search and details, which browsers block.
 
 ```sh
 npm run build:android    # build the web app for the app and copy it into android/
@@ -253,7 +253,7 @@ Android installs a new APK over an installed app only when both are signed with 
 
 ### Hosting Reelly? in another app
 
-A desktop app that shows Reelly? in a web view can give it the same reach as the Android app. Before Reelly? starts, the host calls `registerHostNetwork()` from `src/lib/platform/hostNetwork.ts` with an object whose `request()` makes an HTTP request for the page, skipping browser CORS rules and sending headers like User-Agent and Referer, and returns the status, headers and a stream of the body. Search YouTube then switches on, as it does in the Android app (downloading from YouTube, TikTok and Instagram only in the Experimental build). The host keeps cookies between requests, and decides which addresses a page may reach. Without a host, nothing changes. Stream Studio's editor window does this.
+A desktop app that shows Reelly? in a web view can give it the same reach as the Android app. Before Reelly? starts, the host calls `registerHostNetwork()` from `src/lib/platform/hostNetwork.ts` with an object whose `request()` makes an HTTP request for the page, skipping browser CORS rules and sending headers like User-Agent and Referer, and returns the status, headers and a stream of the body. YouTube search then switches on, as it does in the Android app. The host keeps cookies between requests and decides which addresses a page may reach. Without a host, nothing changes. Stream Studio's editor window does this.
 
 Built with React, TypeScript, Vite, [Mediabunny](https://mediabunny.dev) (WebCodecs), WebGL2 and [Transformers.js](https://huggingface.co/docs/transformers.js) (Whisper).
 
