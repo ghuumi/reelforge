@@ -160,10 +160,14 @@ public final class ScreenRecordingService extends Service {
         try (Image image = source.acquireLatestImage()) {
             if (image == null) return;
             Image.Plane plane = image.getPlanes()[0];
-            // Rows can be padded past the screen width, so copy the full stride and then trim it.
-            Bitmap padded = Bitmap.createBitmap(plane.getRowStride() / plane.getPixelStride(), height, Bitmap.Config.ARGB_8888);
-            padded.copyPixelsFromBuffer(plane.getBuffer());
-            Bitmap picture = Bitmap.createBitmap(padded, 0, 0, width, height);
+            Bitmap picture = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+            picture.copyPixelsFromBuffer(ScreenshotPixelBuffer.copyRows(
+                plane.getBuffer(),
+                width,
+                height,
+                plane.getRowStride(),
+                plane.getPixelStride()
+            ));
             try (FileOutputStream output = new FileOutputStream(pending.file)) {
                 if (!picture.compress(Bitmap.CompressFormat.PNG, 100, output)) {
                     throw new IOException("The screenshot could not be saved.");

@@ -102,6 +102,9 @@ read through bounded bridge chunks before AssetAndy receives it.
 A `reelforgeScreenshot` event reuses the same owner: a browser grabs one frame,
 and the Android service waits 5 seconds and writes one PNG. Either result opens
 `SnipSheet` rather than AssetAndy.
+The snip can be selected by dragging or with labeled percentage inputs; only
+a zero-area selection falls back to the whole image. `SaveRecording` keeps its
+cancellable job active through both conversion and the Android filesystem write.
 
 ## Stores and ownership
 

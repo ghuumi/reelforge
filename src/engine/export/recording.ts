@@ -43,7 +43,9 @@ export async function convertRecording(
   const type = `video/${format}`;
   const input = new Input({ formats: ALL_FORMATS, source: new BlobSource(source) });
   try {
-    if ((await input.getFormat()) === (format === 'mp4' ? MP4 : WEBM)) return new File([source], name, { type });
+    const sourceFormat = await input.getFormat();
+    throwIfAborted(signal);
+    if (sourceFormat === (format === 'mp4' ? MP4 : WEBM)) return new File([source], name, { type });
     const video = await input.getPrimaryVideoTrack();
     if (!video) throw new ClipError('This recording has no picture.');
     // H.264 needs even sides, and a shared window can be any size.

@@ -3,8 +3,8 @@ import { useEffect, useRef, useState } from 'react';
 import { convertRecording, RECORDING_FORMATS, type RecordingFormat } from '../engine/export/recording';
 import { ClipError } from '../engine/export/clip';
 import { captureFileName } from '../lib/platform/screenshot';
-import { isAbortError } from '../lib/shared/abort';
-import { downloadBlob } from '../lib/shared/util';
+import { isAbortError, throwIfAborted } from '../lib/shared/abort';
+import { downloadBlob, isNativeApp } from '../lib/shared/util';
 import { toast } from '../state/editor/store';
 import { loadPrefs, Progress, savePrefs, Segmented } from './shared/common';
 
@@ -27,13 +27,24 @@ export function SaveRecording({ recording }: { recording: Blob }) {
   };
 
   const save = async () => {
+    if (job.current) return;
     const ctl = new AbortController();
     job.current = ctl;
     setProgress(0);
     try {
       const name = captureFileName('Screen recording', format);
       const file = await convertRecording(recording, format, name, { signal: ctl.signal, onProgress: setProgress });
-      downloadBlob(file, file.name);
+      throwIfAborted(ctl.signal);
+      if (isNativeApp()) {
+        const { nativeSave } = await import('../lib/platform/native');
+        const where = await nativeSave(file, file.name, {
+          signal: ctl.signal,
+          onProgress: (written) => setProgress(file.size ? written / file.size : 1),
+        });
+        toast(`Saved to ${where}`, 'success');
+      } else {
+        downloadBlob(file, file.name);
+      }
     } catch (error) {
       if (!ctl.signal.aborted && !isAbortError(error)) {
         console.error('Could not save the screen recording', error);

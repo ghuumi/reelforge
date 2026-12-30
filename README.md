@@ -72,7 +72,7 @@ In the camera, apply a look before or during a take. The recording includes the 
 
 Tap **AssetAndy** on the home screen to collect and clip assets. Public builds use screen recordings: record a tab, window or screen in a supported browser, or use Android's in-app screen recorder, then mark the moments you want to save. The floating **Stop and use** button stops recording and opens it in AssetAndy; Android also provides a stop action in its recording notification.
 
-**Screenshots:** tap the scissors button (or **Take screenshot**) to snip the screen. In a browser, choose what to share; on Android, open what you want within 5 seconds, then return to Reelly?. Drag over the area you want and tap **Save screenshot** to save a PNG (on Android, to `Documents/ReelForge`).
+**Screenshots:** tap the scissors button (or **Take screenshot**) to snip the screen. In a browser, choose what to share; on Android, open what you want within 5 seconds, then return to Reelly?. Drag over the area you want, or use the labeled percentage inputs to choose it with a keyboard, and tap **Save screenshot** to save a PNG (on Android, to `Documents/ReelForge`).
 
 **Video format:** with a recording open, choose **MP4** or **WebM** and tap **Save full recording to device**. Your choice is remembered. A recording in another format is converted on the device; marks and crop are not applied to this copy.
 

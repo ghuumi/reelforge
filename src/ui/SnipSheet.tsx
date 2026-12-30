@@ -25,7 +25,7 @@ export function SnipSheet({ image, onClose }: { image: Blob; onClose: () => void
 
   const save = async () => {
     // A tap without a drag leaves nothing selected, so save the whole picture.
-    const area = rect.w < 0.01 || rect.h < 0.01 ? FULL_CROP : rect;
+    const area = rect.w === 0 || rect.h === 0 ? FULL_CROP : rect;
     try {
       const file = await cropScreenshot(image, area, captureFileName('Screenshot', 'png'));
       downloadBlob(file, file.name);
@@ -38,7 +38,7 @@ export function SnipSheet({ image, onClose }: { image: Blob; onClose: () => void
 
   return (
     <Sheet title="Snip screenshot" tall closeIcon="x" onClose={onClose}>
-      <p className="note">Drag over the area you want to keep.</p>
+      <p className="note">Drag over the area you want to keep, or enter its position and size below as percentages.</p>
       <div className="snip">
         <div
           className="snip-area"
@@ -59,6 +59,34 @@ export function SnipSheet({ image, onClose }: { image: Blob; onClose: () => void
           />
         </div>
       </div>
+      <fieldset>
+        <legend>Selected area (%)</legend>
+        {([
+          ['x', 'Left'], ['y', 'Top'], ['w', 'Width'], ['h', 'Height'],
+        ] as const).map(([key, label]) => (
+          <label key={key}>
+            {label}
+            <input
+              type="number"
+              min={0}
+              max={100}
+              step="any"
+              value={Number((rect[key] * 100).toFixed(4))}
+              onChange={(e) => {
+                const value = e.currentTarget.valueAsNumber;
+                if (!Number.isFinite(value)) return;
+                const fraction = Math.min(1, Math.max(0, value / 100));
+                setRect((current) => {
+                  const next = { ...current, [key]: fraction };
+                  next.w = Math.min(next.w, 1 - next.x);
+                  next.h = Math.min(next.h, 1 - next.y);
+                  return next;
+                });
+              }}
+            />
+          </label>
+        ))}
+      </fieldset>
       <button className="secondary-btn block" onClick={() => setRect(FULL_CROP)}>Select everything</button>
       <button className="primary-btn block" onClick={() => void save()}>
         <Download size={18} aria-hidden />
