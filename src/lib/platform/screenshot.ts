@@ -54,11 +54,11 @@ export async function grabScreenFrame(stream: MediaStream): Promise<File> {
 export async function cropScreenshot(image: Blob, rect: CropRect, name: string): Promise<File> {
   const bitmap = await createImageBitmap(image);
   try {
-    const left = Math.round(rect.x * bitmap.width);
-    const top = Math.round(rect.y * bitmap.height);
+    const left = Math.max(0, Math.min(bitmap.width - 1, Math.round(rect.x * bitmap.width)));
+    const top = Math.max(0, Math.min(bitmap.height - 1, Math.round(rect.y * bitmap.height)));
     const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(rect.w * bitmap.width));
-    canvas.height = Math.max(1, Math.round(rect.h * bitmap.height));
+    canvas.width = Math.min(bitmap.width - left, Math.max(1, Math.round(rect.w * bitmap.width)));
+    canvas.height = Math.min(bitmap.height - top, Math.max(1, Math.round(rect.h * bitmap.height)));
     canvas.getContext('2d')!.drawImage(bitmap, left, top, canvas.width, canvas.height, 0, 0, canvas.width, canvas.height);
     return await toPng(canvas, name);
   } finally {

@@ -12,6 +12,8 @@ const harness = vi.hoisted(() => ({
 const actions = vi.hoisted(() => ({
   cropScreenshot: vi.fn(),
   downloadBlob: vi.fn(),
+  nativeSave: vi.fn(),
+  native: false,
   toast: vi.fn(),
   onClose: vi.fn(),
 }));
@@ -27,6 +29,11 @@ vi.mock('react', async (original) => ({
         : value;
     }];
   },
+  useRef: (initial: unknown) => {
+    const index = harness.cursor++;
+    if (!(index in harness.slots)) harness.slots[index] = { current: initial };
+    return harness.slots[index];
+  },
   useEffect: (effect: () => void | (() => void), deps?: unknown[]) => {
     const index = harness.cursor++;
     const previous = harness.effects[index];
@@ -41,7 +48,11 @@ vi.mock('../lib/platform/screenshot', () => ({
   captureFileName: () => 'Screenshot.png',
   cropScreenshot: actions.cropScreenshot,
 }));
-vi.mock('../lib/shared/util', () => ({ downloadBlob: actions.downloadBlob }));
+vi.mock('../lib/platform/native', () => ({ nativeSave: actions.nativeSave }));
+vi.mock('../lib/shared/util', () => ({
+  downloadBlob: actions.downloadBlob,
+  isNativeApp: () => actions.native,
+}));
 vi.mock('../state/editor/store', () => ({ toast: actions.toast }));
 vi.mock('./shared/common', () => ({ Sheet: ({ children }: { children: ReactNode }) => children }));
 
@@ -54,6 +65,9 @@ interface NodeProps {
   min?: number;
   max?: number;
   step?: string;
+  disabled?: boolean;
+  busy?: string;
+  onClose?: () => void | false;
 }
 
 function render(image: Blob) {
@@ -94,11 +108,21 @@ function clickSave(image: Blob) {
   button!.props.onClick!();
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: Error) => void;
+  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; });
+  return { promise, resolve, reject };
+}
+
 beforeEach(() => {
   harness.slots = [];
   harness.cursor = 0;
   harness.effects = [];
   vi.clearAllMocks();
+  actions.native = false;
+  actions.cropScreenshot.mockReset();
+  actions.nativeSave.mockReset();
   vi.stubGlobal('URL', {
     createObjectURL: vi.fn(() => 'blob:screenshot'),
     revokeObjectURL: vi.fn(),
@@ -158,4 +182,88 @@ it('exposes keyboard-friendly labeled number controls and clamps coordinates and
   expect(inputFor('Width', image).props.value).toBe(10);
   expect(inputFor('Top', image).props.value).toBe(0);
   expect(inputFor('Height', image).props.value).toBe(100);
+});
+
+it('guards synchronous repeat saves and waits for the native write before closing', async () => {
+  actions.native = true;
+  const image = new Blob(['screenshot']);
+  const file = new File(['png'], 'Screenshot.png', { type: 'image/png' });
+  const crop = deferred<File>();
+  const write = deferred<string>();
+  actions.cropScreenshot.mockReturnValueOnce(crop.promise);
+  actions.nativeSave.mockReturnValueOnce(write.promise);
+
+  const initial = render(image);
+  const initialSheet = initial.find((node) => node.props.onClose);
+  const save = initial.find((node) =>
+    node.type === 'button' && Children.toArray(node.props.children).includes('Save screenshot'))!.props.onClick!;
+  expect(initialSheet).toBeDefined();
+  save();
+  expect(initialSheet!.props.onClose!()).toBe(false);
+  expect(actions.onClose).not.toHaveBeenCalled();
+  save();
+  expect(actions.cropScreenshot).toHaveBeenCalledOnce();
+  const sheet = render(image).find((node) => node.props.busy === 'Saving screenshot…');
+  expect(sheet).toBeDefined();
+  expect(sheet!.props.onClose!()).toBe(false);
+  expect(actions.onClose).not.toHaveBeenCalled();
+  expect(render(image).find((node) => node.type === 'button'
+    && Children.toArray(node.props.children).includes('Save screenshot'))!.props.disabled).toBe(true);
+
+  crop.resolve(file);
+  await vi.waitFor(() => expect(actions.nativeSave).toHaveBeenCalledWith(file, file.name));
+  clickSave(image);
+  expect(actions.cropScreenshot).toHaveBeenCalledOnce();
+  expect(actions.onClose).not.toHaveBeenCalled();
+  expect(actions.downloadBlob).not.toHaveBeenCalled();
+  expect(actions.toast).not.toHaveBeenCalled();
+
+  write.resolve('Documents/ReelForge/Screenshot.png');
+  await vi.waitFor(() => expect(actions.onClose).toHaveBeenCalledOnce());
+  expect(actions.toast).toHaveBeenCalledWith('Saved to Documents/ReelForge/Screenshot.png', 'success');
+  expect(actions.nativeSave).toHaveBeenCalledOnce();
+});
+
+it('keeps the selected snip available for retry after a native save fails', async () => {
+  actions.native = true;
+  const image = new Blob(['screenshot']);
+  const write = deferred<string>();
+  actions.nativeSave.mockReturnValueOnce(write.promise).mockResolvedValueOnce('Documents/ReelForge/Screenshot.png');
+  const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    setNumber('Width', 25, image);
+    clickSave(image);
+    await vi.waitFor(() => expect(actions.nativeSave).toHaveBeenCalledOnce());
+    write.reject(new Error('disk full'));
+    await vi.waitFor(() => expect(actions.toast).toHaveBeenCalledWith('Could not save the screenshot. Try again.', 'error'));
+    expect(actions.onClose).not.toHaveBeenCalled();
+    expect(inputFor('Width', image).props.value).toBe(25);
+    expect(render(image).find((node) => node.type === 'button'
+      && Children.toArray(node.props.children).includes('Save screenshot'))!.props.disabled).toBe(false);
+
+    clickSave(image);
+    await vi.waitFor(() => expect(actions.onClose).toHaveBeenCalledOnce());
+    expect(actions.nativeSave).toHaveBeenCalledTimes(2);
+    expect(actions.cropScreenshot.mock.calls[1][1]).toEqual({ x: 0, y: 0, w: 0.25, h: 1 });
+    expect(actions.downloadBlob).not.toHaveBeenCalled();
+  } finally {
+    errorLog.mockRestore();
+  }
+});
+
+it('allows retry after cropping fails', async () => {
+  const image = new Blob(['screenshot']);
+  actions.cropScreenshot.mockRejectedValueOnce(new Error('crop failed'));
+  const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    clickSave(image);
+    await vi.waitFor(() => expect(actions.toast).toHaveBeenCalledWith('Could not save the screenshot. Try again.', 'error'));
+    expect(actions.onClose).not.toHaveBeenCalled();
+    expect(actions.downloadBlob).not.toHaveBeenCalled();
+    clickSave(image);
+    await vi.waitFor(() => expect(actions.onClose).toHaveBeenCalledOnce());
+    expect(actions.downloadBlob).toHaveBeenCalledOnce();
+  } finally {
+    errorLog.mockRestore();
+  }
 });

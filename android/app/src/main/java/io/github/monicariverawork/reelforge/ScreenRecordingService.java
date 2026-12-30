@@ -25,8 +25,10 @@ import android.util.Log;
 import android.view.WindowManager;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.ServiceCompat;
+import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 
 /**
  * Android-owned MediaProjection recorder. A foreground notification keeps capture alive while other apps are shown.
@@ -49,6 +51,8 @@ public final class ScreenRecordingService extends Service {
     private VirtualDisplay display;
     private MediaRecorder recorder;
     private ImageReader reader;
+    private ScreenshotSave screenshotSave;
+    private Runnable screenshotTimeout;
     private boolean screenshot;
     private boolean captured;
     private ScreenRecordingStore.Result pending;
@@ -109,46 +113,54 @@ public final class ScreenRecordingService extends Service {
         if (manager == null) throw new IOException("Screen capture is unavailable on this device.");
         projection = manager.getMediaProjection(resultCode, projectionData);
         if (projection == null) throw new IOException("Screen capture permission was denied.");
+        MediaProjection currentProjection = projection;
         projection.registerCallback(new MediaProjection.Callback() {
             @Override
             public void onStop() {
-                finishRecording(null);
+                if (projection == currentProjection) finishRecording(null);
             }
         }, new Handler(Looper.getMainLooper()));
 
-        DisplayMetrics metrics = new DisplayMetrics();
-        WindowManager windows = (WindowManager) getSystemService(WINDOW_SERVICE);
-        if (windows == null) throw new IOException("Could not measure this screen.");
-        windows.getDefaultDisplay().getRealMetrics(metrics);
-        int width = metrics.widthPixels;
-        int height = metrics.heightPixels;
         if (screenshot) {
             running = true;
             Listener waiting = listener;
             if (waiting != null) waiting.onStarted();
-            main.postDelayed(() -> takeScreenshot(width, height, metrics.densityDpi), SCREENSHOT_DELAY_MS);
+            main.postDelayed(this::takeScreenshot, SCREENSHOT_DELAY_MS);
             return;
         }
-        startRecorder(width, height, metrics.densityDpi);
+        DisplayMetrics metrics = displayMetrics();
+        startRecorder(metrics.widthPixels, metrics.heightPixels, metrics.densityDpi);
     }
 
-    private void takeScreenshot(int width, int height, int density) {
+    private DisplayMetrics displayMetrics() throws IOException {
+        DisplayMetrics metrics = new DisplayMetrics();
+        WindowManager windows = (WindowManager) getSystemService(WINDOW_SERVICE);
+        if (windows == null) throw new IOException("Could not measure this screen.");
+        windows.getDefaultDisplay().getRealMetrics(metrics);
+        return metrics;
+    }
+
+    private void takeScreenshot() {
         if (finishing || projection == null) return;
         try {
+            DisplayMetrics metrics = displayMetrics();
+            int width = metrics.widthPixels;
+            int height = metrics.heightPixels;
             reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2);
             reader.setOnImageAvailableListener(source -> saveScreenshot(source, width, height), main);
             display = projection.createVirtualDisplay(
                 "Reelly? screenshot",
                 width,
                 height,
-                density,
+                metrics.densityDpi,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                 reader.getSurface(),
                 null,
                 null
             );
             if (display == null) throw new IOException("Could not capture this screen.");
-            main.postDelayed(() -> finishRecording("The screenshot could not be taken. Try again."), SCREENSHOT_TIMEOUT_MS);
+            screenshotTimeout = () -> finishRecording("The screenshot could not be taken. Try again.");
+            main.postDelayed(screenshotTimeout, SCREENSHOT_TIMEOUT_MS);
         } catch (Exception error) {
             Log.e(TAG, "Could not take a screenshot", error);
             finishRecording("The screenshot could not be taken. Try again.");
@@ -156,30 +168,66 @@ public final class ScreenRecordingService extends Service {
     }
 
     private void saveScreenshot(ImageReader source, int width, int height) {
-        if (finishing || captured || pending == null) return;
-        try (Image image = source.acquireLatestImage()) {
+        if (finishing || source != reader || screenshotSave != null || pending == null) return;
+        Image image = null;
+        try {
+            image = source.acquireLatestImage();
             if (image == null) return;
-            Image.Plane plane = image.getPlanes()[0];
-            Bitmap picture = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-            picture.copyPixelsFromBuffer(ScreenshotPixelBuffer.copyRows(
-                plane.getBuffer(),
-                width,
-                height,
-                plane.getRowStride(),
-                plane.getPixelStride()
-            ));
-            try (FileOutputStream output = new FileOutputStream(pending.file)) {
-                if (!picture.compress(Bitmap.CompressFormat.PNG, 100, output)) {
-                    throw new IOException("The screenshot could not be saved.");
-                }
-            }
-            captured = true;
-            finishRecording(null);
-            notifyScreenshotReady();
+            source.setOnImageAvailableListener(null, null);
+            File target = pending.file;
+            ScreenshotSave save = new ScreenshotSave(() -> new FileOutputStream(target));
+            Image acquired = image;
+            new Thread(() -> processScreenshot(save, source, acquired, width, height), "screenshot-save").start();
+            screenshotSave = save;
+            reader = null;
+            image = null;
+            if (screenshotTimeout != null) main.removeCallbacks(screenshotTimeout);
+            screenshotTimeout = null;
         } catch (Exception error) {
+            if (image != null) image.close();
             Log.e(TAG, "Could not save a screenshot", error);
             finishRecording("The screenshot could not be saved. Try again.");
         }
+    }
+
+    private void processScreenshot(ScreenshotSave save, ImageReader source, Image image, int width, int height) {
+        Exception failure = null;
+        Bitmap picture = null;
+        try (Image acquired = image) {
+            if (!save.isCancelled()) {
+                Image.Plane plane = acquired.getPlanes()[0];
+                picture = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+                picture.copyPixelsFromBuffer(ScreenshotPixelBuffer.copyRows(
+                    plane.getBuffer(), width, height, plane.getRowStride(), plane.getPixelStride()
+                ));
+                try (OutputStream output = save.open()) {
+                    if (output != null && !picture.compress(Bitmap.CompressFormat.PNG, 100, output)) {
+                        throw new IOException("The screenshot could not be saved.");
+                    }
+                }
+            }
+        } catch (Exception error) {
+            failure = error;
+        } finally {
+            if (picture != null) picture.recycle();
+            try {
+                source.close();
+            } catch (RuntimeException error) {
+                if (failure == null) failure = error;
+                else failure.addSuppressed(error);
+            }
+        }
+        Exception result = failure;
+        main.post(() -> {
+            if (finishing || screenshotSave != save) return;
+            if (result != null) {
+                Log.e(TAG, "Could not save a screenshot", result);
+                finishRecording("The screenshot could not be saved. Try again.");
+            } else {
+                captured = true;
+                finishRecording(null);
+            }
+        });
     }
 
     private void notifyScreenshotReady() {
@@ -328,6 +376,7 @@ public final class ScreenRecordingService extends Service {
 
         Listener active = listener;
         if (result != null && failure == null) {
+            if (screenshot) notifyScreenshotReady();
             if (active != null) active.onComplete(result);
         } else {
             String message = failure == null ? "The screen recording failed. Try again." : failure;
@@ -339,6 +388,11 @@ public final class ScreenRecordingService extends Service {
 
     private void releaseCapture() {
         main.removeCallbacksAndMessages(null);
+        screenshotTimeout = null;
+        if (screenshotSave != null) {
+            screenshotSave.cancel();
+            screenshotSave = null;
+        }
         if (display != null) {
             try {
                 display.release();

@@ -9,6 +9,7 @@ const fake = vi.hoisted(() => ({
   stops: 0,
   discards: [] as string[],
   bytes: new Uint8Array([0, 1, 2, 3, 4, 5, 6]),
+  mime: 'video/mp4',
   chunks: [] as { id: string; offset: number; length: number }[],
   status: {
     recording: false,
@@ -46,7 +47,7 @@ vi.mock('@capacitor/core', async (importOriginal) => ({
       return {
         data: btoa(binary),
         size: fake.bytes.length,
-        mime: 'video/mp4',
+        mime: fake.mime,
         done: offset + next.length >= fake.bytes.length,
       };
     },
@@ -66,6 +67,7 @@ vi.mock('@capacitor/core', async (importOriginal) => ({
 
 import {
   canNativeScreenRecord,
+  discardNativeScreenRecording,
   nativeScreenRecordingStatus,
   readNativeScreenRecording,
   startNativeScreenRecording,
@@ -84,6 +86,7 @@ beforeEach(() => {
   fake.complete = null;
   fake.failed = null;
   fake.bytes = new Uint8Array([0, 1, 2, 3, 4, 5, 6]);
+  fake.mime = 'video/mp4';
   fake.status = {
     recording: false,
     result: {
@@ -137,6 +140,38 @@ describe('Android screen recording bridge', () => {
     expect(fake.discards).toEqual([]);
   });
 
+  it('retains a screenshot across reads until explicitly discarded', async () => {
+    fake.mime = 'image/png';
+    const result: NativeScreenRecordingResult = {
+      id: 'screenshot-1',
+      name: 'Screenshot.png',
+      mime: fake.mime,
+      size: fake.bytes.length,
+    };
+
+    const file = await readNativeScreenRecording(result);
+    expect(file.type).toBe('image/png');
+    expect(new Uint8Array(await file.arrayBuffer())).toEqual(fake.bytes);
+    expect(fake.discards).toEqual([]);
+
+    await readNativeScreenRecording(result);
+    expect(fake.discards).toEqual([]);
+
+    await discardNativeScreenRecording(result);
+    expect(fake.discards).toEqual([result.id]);
+  });
+
+  it('keeps a screenshot intact when its bridge read fails', async () => {
+    fake.mime = 'image/png';
+    await expect(readNativeScreenRecording({
+      id: 'screenshot-1',
+      name: 'Screenshot.png',
+      mime: fake.mime,
+      size: fake.bytes.length + 1,
+    })).rejects.toThrow('changed');
+    expect(fake.discards).toEqual([]);
+  });
+
   it('forwards validated completion and failure events', async () => {
     const complete = vi.fn();
     const failed = vi.fn();
@@ -168,8 +203,15 @@ describe('Android screen recording bridge', () => {
     await expect(startNativeScreenRecording()).rejects.toThrow('Android app');
     await expect(nativeScreenRecordingStatus()).resolves.toEqual({ recording: false, result: null });
     await stopNativeScreenRecording();
+    await discardNativeScreenRecording({
+      id: 'screenshot-1',
+      name: 'Screenshot.png',
+      mime: 'image/png',
+      size: 7,
+    });
     expect(fake.notifications).toBe(0);
     expect(fake.starts).toBe(0);
     expect(fake.stops).toBe(0);
+    expect(fake.discards).toEqual([]);
   });
 });

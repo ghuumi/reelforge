@@ -1,8 +1,8 @@
 import { Download } from 'lucide-react';
-import { useEffect, useState, type PointerEvent } from 'react';
+import { useEffect, useRef, useState, type PointerEvent } from 'react';
 import { FULL_CROP, type CropRect } from '../lib/editor/clip';
 import { captureFileName, cropScreenshot, selectionRect } from '../lib/platform/screenshot';
-import { downloadBlob } from '../lib/shared/util';
+import { downloadBlob, isNativeApp } from '../lib/shared/util';
 import { toast } from '../state/editor/store';
 import { Sheet } from './shared/common';
 
@@ -11,6 +11,8 @@ export function SnipSheet({ image, onClose }: { image: Blob; onClose: () => void
   const [url, setUrl] = useState('');
   const [rect, setRect] = useState<CropRect>(FULL_CROP);
   const [start, setStart] = useState<{ x: number; y: number } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
 
   useEffect(() => {
     const next = URL.createObjectURL(image);
@@ -24,20 +26,35 @@ export function SnipSheet({ image, onClose }: { image: Blob; onClose: () => void
   };
 
   const save = async () => {
+    if (savingRef.current) return;
+    savingRef.current = true;
+    setSaving(true);
     // A tap without a drag leaves nothing selected, so save the whole picture.
     const area = rect.w === 0 || rect.h === 0 ? FULL_CROP : rect;
     try {
       const file = await cropScreenshot(image, area, captureFileName('Screenshot', 'png'));
-      downloadBlob(file, file.name);
+      if (isNativeApp()) {
+        const { nativeSave } = await import('../lib/platform/native');
+        const where = await nativeSave(file, file.name);
+        toast(`Saved to ${where}`, 'success');
+      } else {
+        downloadBlob(file, file.name);
+      }
       onClose();
     } catch (error) {
       console.error('Could not save the screenshot', error);
       toast('Could not save the screenshot. Try again.', 'error');
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
     }
   };
 
   return (
-    <Sheet title="Snip screenshot" tall closeIcon="x" onClose={onClose}>
+    <Sheet title="Snip screenshot" tall closeIcon="x" busy={saving ? 'Saving screenshot…' : undefined} onClose={() => {
+      if (savingRef.current) return false;
+      onClose();
+    }}>
       <p className="note">Drag over the area you want to keep, or enter its position and size below as percentages.</p>
       <div className="snip">
         <div
@@ -88,7 +105,7 @@ export function SnipSheet({ image, onClose }: { image: Blob; onClose: () => void
         ))}
       </fieldset>
       <button className="secondary-btn block" onClick={() => setRect(FULL_CROP)}>Select everything</button>
-      <button className="primary-btn block" onClick={() => void save()}>
+      <button className="primary-btn block" disabled={saving} onClick={() => void save()}>
         <Download size={18} aria-hidden />
         Save screenshot
       </button>

@@ -116,8 +116,8 @@ export async function watchNativeScreenRecording(options: {
 }
 
 /**
- * Reads a completed native recording through bounded bridge chunks and discards the private cache copy
- * only after the in-memory file has been reconstructed successfully.
+ * Reads a completed native capture through bounded bridge chunks. Videos are discarded after a
+ * successful read; screenshots stay available until the snip sheet explicitly discards them.
  */
 export async function readNativeScreenRecording(
   result: NativeScreenRecordingResult,
@@ -145,6 +145,14 @@ export async function readNativeScreenRecording(
     if (!next.data) throw new Error('The screen recording could not be read.');
   }
   const file = new File(chunks, result.name, { type: result.mime });
-  await native.discard({ id: result.id });
+  if (!result.mime.startsWith('image/')) await discardNativeScreenRecording(result);
   return file;
+}
+
+/** Removes a native capture after its screenshot has been saved or explicitly closed. */
+export async function discardNativeScreenRecording(
+  result: NativeScreenRecordingResult,
+): Promise<void> {
+  if (!canNativeScreenRecord()) return;
+  await native.discard({ id: result.id });
 }

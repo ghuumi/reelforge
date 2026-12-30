@@ -4,6 +4,7 @@ import { openStudioSource } from '../lib/navigation/route';
 import { isNative } from '../lib/platform/native';
 import {
   canNativeScreenRecord,
+  discardNativeScreenRecording,
   nativeScreenRecordingStatus,
   readNativeScreenRecording,
   startNativeScreenRecording,
@@ -22,6 +23,12 @@ export function ScreenRecorder() {
   const starting = useRef(false);
   const nativeRecording = useRef(false);
   const readingNative = useRef(false);
+  const nativeSnip = useRef<NativeScreenRecordingResult | null>(null);
+  const snipOpen = useRef(false);
+  const closingSnip = useRef(false);
+  const lastDismissedSnip = useRef<string | null>(null);
+  const nativeGeneration = useRef(0);
+  const reconcileNative = useRef<(() => void) | null>(null);
   const [recording, setRecording] = useState(false);
   const [shooting, setShooting] = useState(false);
   const [snip, setSnip] = useState<File | null>(null);
@@ -44,29 +51,39 @@ export function ScreenRecorder() {
     };
 
     const finishNative = async (result: NativeScreenRecordingResult) => {
-      if (disposed || readingNative.current || cancelHandoff) return;
+      if (disposed || readingNative.current || cancelHandoff || snipOpen.current ||
+          result.id === lastDismissedSnip.current) return;
+      nativeGeneration.current++;
       readingNative.current = true;
       nativeRecording.current = false;
       setRecording(false);
       try {
         const file = await readNativeScreenRecording(result);
         if (!result.mime.startsWith('image/')) handoff(file);
-        else if (!disposed) setSnip(file);
+        else if (!disposed) {
+          nativeSnip.current = result;
+          snipOpen.current = true;
+          setSnip(file);
+        }
       } catch (error) {
+        if (disposed) return;
         console.error('Could not open native screen capture', error);
         toast(result.mime.startsWith('image/')
           ? 'Could not open the screenshot. Try again.'
           : 'Could not open the screen recording. Return to AssetAndy and try again.', 'error');
       } finally {
         readingNative.current = false;
+        if (disposed) reconcileNative.current?.();
       }
     };
 
     const syncNative = async () => {
-      if (!nativeApp || starting.current || readingNative.current || cancelHandoff) return;
+      if (!nativeApp || starting.current || readingNative.current || cancelHandoff || snipOpen.current || closingSnip.current) return;
+      const generation = nativeGeneration.current;
       try {
         const status = await nativeScreenRecordingStatus();
-        if (disposed || starting.current || readingNative.current) return;
+        if (disposed || starting.current || readingNative.current || cancelHandoff ||
+            snipOpen.current || closingSnip.current || generation !== nativeGeneration.current) return;
         nativeRecording.current = status.recording;
         setRecording(status.recording);
         setShooting(!!status.screenshot);
@@ -75,9 +92,10 @@ export function ScreenRecorder() {
         console.error('Could not reconcile native screen recording', error);
       }
     };
+    reconcileNative.current = () => { void syncNative(); };
 
     const start = (screenshot: boolean) => {
-      if (starting.current || readingNative.current || nativeRecording.current || recorder.current || cancelHandoff) {
+      if (starting.current || readingNative.current || nativeRecording.current || recorder.current || cancelHandoff || snipOpen.current || closingSnip.current) {
         if (screenshot && (nativeRecording.current || recorder.current)) toast('Stop the recording before taking a screenshot.', 'info');
         return;
       }
@@ -92,11 +110,24 @@ export function ScreenRecorder() {
         }
         starting.current = true;
         void (async () => {
+          let generation = nativeGeneration.current;
           const pending = await nativeScreenRecordingStatus();
-          if (disposed) return;
+          if (disposed || generation !== nativeGeneration.current) return;
           if (pending.result) {
-            await finishNative(pending.result);
-            return;
+            if (pending.result.id !== lastDismissedSnip.current) {
+              await finishNative(pending.result);
+              return;
+            }
+            try {
+              await discardNativeScreenRecording(pending.result);
+            } catch (error) {
+              console.error('Could not discard native screenshot', error);
+              if (!disposed) toast('Could not remove the previous screenshot. Try again.', 'error');
+              return;
+            }
+            if (disposed) return;
+            lastDismissedSnip.current = null;
+            generation = ++nativeGeneration.current;
           }
           if (pending.recording) {
             nativeRecording.current = true;
@@ -109,6 +140,7 @@ export function ScreenRecorder() {
             await stopNativeScreenRecording();
             return;
           }
+          if (generation !== nativeGeneration.current) return;
           nativeRecording.current = true;
           setRecording(true);
           setShooting(screenshot);
@@ -121,7 +153,10 @@ export function ScreenRecorder() {
             console.error('Could not start native screen capture', error);
             toast(`Could not start ${label.toLowerCase()}. Try again.`, 'error');
           }
-        }).finally(() => { starting.current = false; });
+        }).finally(() => {
+          starting.current = false;
+          if (!disposed) void syncNative();
+        });
         return;
       }
       if (!navigator.mediaDevices?.getDisplayMedia || (!screenshot && typeof MediaRecorder === 'undefined')) {
@@ -136,7 +171,10 @@ export function ScreenRecorder() {
         }
         if (screenshot) {
           const file = await grabScreenFrame(capture);
-          if (!disposed) setSnip(file);
+          if (!disposed) {
+            snipOpen.current = true;
+            setSnip(file);
+          }
           return;
         }
         setShooting(false);
@@ -186,13 +224,17 @@ export function ScreenRecorder() {
       void watchNativeScreenRecording({
         onComplete: (result) => { void finishNative(result); },
         onFailed: (message) => {
+          nativeGeneration.current++;
           nativeRecording.current = false;
           setRecording(false);
           toast(message, 'error');
         },
       }).then((stop) => {
         if (disposed) void stop();
-        else stopWatching = stop;
+        else {
+          stopWatching = stop;
+          void syncNative();
+        }
       }).catch((error: unknown) => {
         console.error('Could not watch native screen recording', error);
       });
@@ -203,6 +245,7 @@ export function ScreenRecorder() {
     window.addEventListener('reelforgeScreenshot', shoot);
     return () => {
       disposed = true;
+      reconcileNative.current = null;
       cancelHandoff?.();
       void stopWatching?.();
       window.removeEventListener('reelforgeRecordScreen', record);
@@ -217,7 +260,25 @@ export function ScreenRecorder() {
     };
   }, []);
 
-  if (snip) return <SnipSheet image={snip} onClose={() => setSnip(null)} />;
+  if (snip) return <SnipSheet image={snip} onClose={() => {
+    if (closingSnip.current) return;
+    const result = nativeSnip.current;
+    if (!result) {
+      snipOpen.current = false;
+      setSnip(null);
+      return;
+    }
+    closingSnip.current = true;
+    nativeGeneration.current++;
+    lastDismissedSnip.current = result.id;
+    nativeSnip.current = null;
+    snipOpen.current = false;
+    setSnip(null);
+    void discardNativeScreenRecording(result).catch((error: unknown) => {
+      console.error('Could not discard native screenshot', error);
+      toast('Could not remove the screenshot copy. Try again when starting a capture.', 'error');
+    }).finally(() => { closingSnip.current = false; });
+  }} />;
   if (!recording) return null;
   return (
     <div className="screen-recording" role="status">
