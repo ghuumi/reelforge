@@ -486,12 +486,14 @@ to the container.
   activity. Unseen files default to `unread`; successful downloads and accepted project
   starts mark them `read`. The filter icon's sheet combines **View Unread** with the
   date picker. The default checked state filters out read files without deleting them.
+  Shared-library activity distinguishes asset versions, so a replacement appears unread.
 - Selection is a set of blob paths. The circle toggles a file. Once anything is
   selected a tap on any file toggles it; with nothing selected it opens
   `CloudFileSheet`. `Item` is memoised so transfer progress does not redraw a long
   listing. `Thumb` resolves a real image or first frame only near the screen: direct
   SAS links are used as-is, while shared-library files use a short-lived, asset-scoped
-  grant. Direct Microsoft sign-in alone falls back to an icon in the list.
+  grant. A failed shared-library preview can request a fresh grant and restore its playback
+  position. Direct Microsoft sign-in alone falls back to an icon in the list.
 - Transfers run through `cloudTransfer.ts` under one `AbortController`
   (`transferAbort`), which also aborts on unmount. The `.cx-bar` shows the
   selection's count and size with Start project and Download, or, during a

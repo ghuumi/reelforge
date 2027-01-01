@@ -18,6 +18,7 @@ export function cloudActivityKey(connection: CloudConnection, file: CloudFile): 
   return `rf-cloud-activity:${JSON.stringify([
     connection.provider, url.origin, url.pathname.replace(/\/+$/, ''),
     library ? connection.tenantId : '', file.path, file.size, file.modified,
+    ...(library && file.assetVersion !== undefined ? [file.assetVersion] : []),
   ])}`;
 }
 

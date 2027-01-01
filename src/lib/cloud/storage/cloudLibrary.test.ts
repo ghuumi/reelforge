@@ -121,6 +121,17 @@ describe('shared library setup', () => {
     expect(await restoreLibraryConnection()).toMatchObject({ ...settings, remembered: true });
     vi.mocked(restoreMicrosoftSession).mockResolvedValue(null);
   });
+  it('does not restore a kept library session while disconnect sign-out is pending', async () => {
+    trustLibrarySettings(settings);
+    let resolveSignOut!: () => void;
+    vi.mocked(signOutMicrosoft).mockImplementationOnce(() => new Promise<void>((resolve) => { resolveSignOut = resolve; }));
+    vi.mocked(restoreMicrosoftSession).mockClear();
+    const disconnect = disconnectLibrary();
+    await expect(restoreLibraryConnection()).resolves.toBeNull();
+    expect(restoreMicrosoftSession).not.toHaveBeenCalled();
+    resolveSignOut();
+    await disconnect;
+  });
   it('does not request a Microsoft token for setup details the user has not trusted', async () => {
     await expect(connectLibrary(settings, false)).rejects.toThrow(/Review and trust/);
     expect(signInMicrosoft).not.toHaveBeenCalled();
@@ -157,10 +168,12 @@ describe('shared catalog navigation and transfer', () => {
       asset, { ...asset, assetId: 'old', readOnly: true, sha256: '' },
       { ...asset, assetId: 'recording', role: 'recording' }, { ...asset, assetId: 'waiting', state: 'pending' },
     ] }));
-    expect((await listLibrary(connection)).folders.map((folder) => folder.name)).toEqual(['Recordings', 'Reels']);
+    const listing = await listLibrary(connection);
+    expect(listing.folders.map((folder) => folder.name)).toEqual(['Recordings', 'Reels']);
     const page = await listLibrary(connection, { prefix: 'Reels/' });
     expect(page.files).toHaveLength(2);
     expect(page.files.map((file) => file.name)).toEqual([asset.name, asset.name]);
+    expect(page.files.map((file) => file.assetVersion)).toEqual([asset.assetVersion, asset.assetVersion]);
     expect(http.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true);
   });
   it('keeps managed asset folder paths as navigable virtual directories', async () => {
@@ -196,6 +209,66 @@ describe('shared catalog navigation and transfer', () => {
     expect(url).toContain('/library/assets/reel-1/v2.mp4?sig=temporary');
     expect(http.mock.calls).toHaveLength(2);
     expect(http.mock.calls[1][1]).toMatchObject({ method: 'POST' });
+  });
+  it('replaces a failed cached preview grant when a refresh is requested', async () => {
+    http.mockResolvedValueOnce(json({ assets: [asset] }))
+      .mockResolvedValueOnce(json(grant))
+      .mockResolvedValueOnce(json({ ...grant, url: `${grant.url}&renewed=1` }));
+    const file = (await listLibrary(connection, { delimiter: null })).files[0];
+    await signedLibraryUrl(connection, file.path);
+    expect(await signedLibraryUrl(connection, file.path, undefined, true)).toContain('renewed=1');
+    expect(await signedLibraryUrl(connection, file.path)).toContain('renewed=1');
+    expect(http).toHaveBeenCalledTimes(3);
+  });
+  it('requests a fresh grant for a full transfer even when a preview grant is cached', async () => {
+    http.mockResolvedValueOnce(json({ assets: [asset] }))
+      .mockResolvedValueOnce(json(grant))
+      .mockResolvedValueOnce(json({ ...grant, url: `${grant.url}&purpose=full` }))
+      .mockResolvedValueOnce(new Response('video'));
+    const file = (await listLibrary(connection, { delimiter: null })).files[0];
+    await signedLibraryUrl(connection, file.path);
+    expect(await (await downloadLibraryFile(connection, file.path)).text()).toBe('video');
+    expect(http.mock.calls).toHaveLength(4);
+    expect(http.mock.calls[2][1]).toMatchObject({ method: 'POST' });
+  });
+  it('rejects a grant response that finishes after the library disconnect generation changes', async () => {
+    http.mockResolvedValueOnce(json({ assets: [asset] }));
+    const file = (await listLibrary(connection, { delimiter: null })).files[0];
+    let resolveGrant!: (response: Response) => void;
+    http.mockImplementationOnce(() => new Promise<Response>((resolve) => { resolveGrant = resolve; }));
+    const pending = signedLibraryUrl(connection, file.path);
+    await vi.waitFor(() => expect(http).toHaveBeenCalledTimes(2));
+    await disconnectLibrary();
+    resolveGrant(json(grant));
+    await expect(pending).rejects.toThrow(/connection changed/);
+  });
+  it('rejects a grant started while disconnect sign-out is pending', async () => {
+    http.mockResolvedValueOnce(json({ assets: [asset] }));
+    const file = (await listLibrary(connection, { delimiter: null })).files[0];
+    let resolveSignOut!: () => void;
+    vi.mocked(signOutMicrosoft).mockImplementationOnce(() => new Promise<void>((resolve) => { resolveSignOut = resolve; }));
+    const disconnect = disconnectLibrary();
+    await expect(signedLibraryUrl(connection, file.path)).rejects.toThrow(/Refresh/);
+    expect(http).toHaveBeenCalledTimes(1);
+    resolveSignOut();
+    await disconnect;
+  });
+  it('requires a new broker grant after reconnecting with the same library asset', async () => {
+    trustLibrarySettings(settings);
+    http.mockResolvedValueOnce(json({ assets: [asset] }))
+      .mockResolvedValueOnce(json(grant))
+      .mockResolvedValueOnce(json({ assets: [asset], usedBytes: 5, limitBytes: 100 }))
+      .mockResolvedValueOnce(json({ assets: [asset], usedBytes: 5, limitBytes: 100 }))
+      .mockResolvedValueOnce(json({ ...grant, url: `${grant.url}&session=next` }));
+    const file = (await listLibrary(connection, { delimiter: null })).files[0];
+    await signedLibraryUrl(connection, file.path);
+    await disconnectLibrary();
+    const reconnected = await connectLibrary(settings, false);
+    const reconnectedFile = (await listLibrary(reconnected, { delimiter: null })).files[0];
+    await signedLibraryUrl(reconnected, reconnectedFile.path);
+    const brokerCalls = http.mock.calls.filter(([, init]) => init?.method === 'POST');
+    expect(brokerCalls).toHaveLength(2);
+    expect(String(brokerCalls[1][0])).toContain('reel-1/download-grant');
   });
   it('rejects a corrupt managed file rather than importing or saving it', async () => {
     http.mockResolvedValueOnce(json({ assets: [asset] })).mockResolvedValueOnce(json(grant)).mockResolvedValueOnce(new Response('wrong'));

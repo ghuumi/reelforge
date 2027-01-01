@@ -53,6 +53,7 @@ interface Grant { assetId: string; assetVersion: number; url: string; expiresAt:
 interface Listing { assets: LibraryAsset[]; usedBytes: number; limitBytes: number }
 let current: LibraryConnection | null = null;
 let generation = 0;
+let disconnecting = false;
 let restoring: Promise<LibraryConnection | null> | null = null;
 const assets = new Map<string, LibraryAsset>();
 const grants = new Map<string, { connection: AzureSasConnection; path: string; expiresAt: number; asset: LibraryAsset }>();
@@ -135,6 +136,7 @@ const identitySettings = (settings: LibrarySettings) => ({
 export const readLibraryConnection = () => current;
 
 export function restoreLibraryConnection(): Promise<LibraryConnection | null> {
+  if (disconnecting) return Promise.resolve(null);
   if (current || !supportsMicrosoftStorage()) return Promise.resolve(current);
   if (restoring) return restoring;
   const started = generation;
@@ -166,6 +168,7 @@ export async function connectLibrary(settings: LibrarySettings, staySignedIn: bo
   }
   if (!supportsMicrosoftStorage()) throw new CloudStorageError('Shared library Microsoft sign-in is available in the Android app. Direct Azure SAS connections still work in this browser.');
   generation++;
+  disconnecting = false;
   current = null;
   suspendCloudStorage();
   await signInMicrosoft(identitySettings(checked), signal);
@@ -190,11 +193,16 @@ export async function connectLibrary(settings: LibrarySettings, staySignedIn: bo
 
 export async function disconnectLibrary(): Promise<void> {
   generation++;
-  await signOutMicrosoft();
+  disconnecting = true;
   current = null;
   assets.clear();
   grants.clear();
   notifyCloudConnectionChanged();
+  try {
+    await signOutMicrosoft();
+  } finally {
+    disconnecting = false;
+  }
 }
 
 async function broker<T>(connection: LibraryConnection, path: string, method: string, body?: unknown, signal?: AbortSignal): Promise<T> {
@@ -310,6 +318,7 @@ export async function listLibrary(connection: LibraryConnection, options: ListOp
       kind: 'file', name: asset.name, path,
       contentType: asset.mimeType, size: asset.bytes,
       modified: Number.isFinite(Date.parse(asset.createdAt)) ? Date.parse(asset.createdAt) : null,
+      assetVersion: asset.assetVersion,
     });
   }
   const prefix = options.prefix ?? '';
@@ -361,7 +370,7 @@ export function parseLibraryGrant(grant: Grant, asset: LibraryAsset): { connecti
 }
 
 export async function downloadLibraryFile(connection: LibraryConnection, path: string, options: DownloadOptions = {}): Promise<Blob> {
-  const { connection: targetConnection, path: targetPath, asset } = await libraryTransferTarget(connection, path, options.signal);
+  const { connection: targetConnection, path: targetPath, asset } = await libraryTransferTarget(connection, path, options.signal, false);
   const blob = await downloadAzureBlob(targetConnection, targetPath, { ...options, size: asset.bytes, contentType: asset.mimeType });
   if (blob.size !== asset.bytes || (!asset.readOnly && (!/^[0-9a-f]{64}$/.test(asset.sha256) || await hashLibraryBlob(blob, options.signal) !== asset.sha256))) {
     throw new CloudStorageError('The downloaded file did not match the library. Refresh and download it again.');
@@ -369,26 +378,33 @@ export async function downloadLibraryFile(connection: LibraryConnection, path: s
   return blob;
 }
 
-async function libraryTransferTarget(connection: LibraryConnection, path: string, signal?: AbortSignal) {
+async function libraryTransferTarget(connection: LibraryConnection, path: string, signal?: AbortSignal, usePreviewCache = true, refresh = false) {
   throwIfAborted(signal);
   const id = decodeURIComponent(path.split('/').at(-1) ?? '');
   const asset = assets.get(assetKey(connection, id));
   if (!asset) throw new CloudStorageError('Refresh the library before downloading this file.', { code: 'not-found' });
-  const key = `${assetKey(connection, id)}|${asset.assetVersion}`;
-  const cached = grants.get(key);
-  if (cached && cached.expiresAt - Date.now() > GRANT_EXPIRY_BUFFER) {
-    return cached;
+  const startedGeneration = generation;
+  const startedDuringDisconnect = disconnecting;
+  const key = `${startedGeneration}|${assetKey(connection, id)}|${asset.assetVersion}`;
+  if (usePreviewCache && !refresh) {
+    const cached = grants.get(key);
+    if (cached && cached.expiresAt - Date.now() > GRANT_EXPIRY_BUFFER) {
+      return cached;
+    }
   }
   const grant = await broker<Grant>(connection, `library/assets/${encodeURIComponent(id)}/download-grant`, 'POST', undefined, signal);
   const target = parseLibraryGrant(grant, asset);
+  if (startedDuringDisconnect || disconnecting || generation !== startedGeneration) {
+    throw new CloudStorageError('The library connection changed while this preview was loading. Refresh and try again.');
+  }
   const cachedTarget = { ...target, expiresAt: target.connection.expiresAt, asset };
-  grants.set(key, cachedTarget);
+  if (usePreviewCache) grants.set(key, cachedTarget);
   return cachedTarget;
 }
 
 /** Short-lived, asset-scoped Azure URL used only for native image/video previews. */
-export async function signedLibraryUrl(connection: LibraryConnection, path: string, signal?: AbortSignal): Promise<string> {
-  const target = await libraryTransferTarget(connection, path, signal);
+export async function signedLibraryUrl(connection: LibraryConnection, path: string, signal?: AbortSignal, refresh = false): Promise<string> {
+  const target = await libraryTransferTarget(connection, path, signal, true, refresh);
   const url = signedBlobUrl(target.connection, target.path);
   if (!url) throw new CloudStorageError('The library did not return a preview address.');
   return url;

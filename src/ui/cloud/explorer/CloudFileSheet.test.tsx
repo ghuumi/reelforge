@@ -1,0 +1,148 @@
+import { Children, isValidElement, type ReactElement, type ReactNode } from 'react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { CloudFile } from '../../../lib/cloud/storage/cloudStorage';
+import type { LibraryConnection } from '../../../lib/cloud/storage/cloudLibrary';
+import { previewCloudUrl } from '../../../lib/cloud/authentication/cloudAccess';
+import { Preview } from './CloudFileSheet';
+
+const harness = vi.hoisted(() => ({
+  slots: [] as unknown[], cursor: 0, dirty: false,
+  effects: [] as unknown[], cleanups: [] as (() => void)[],
+}));
+
+vi.mock('react', async (original) => ({
+  ...await original<typeof import('react')>(),
+  useState: (initial: unknown) => {
+    const index = harness.cursor++;
+    if (!(index in harness.slots)) harness.slots[index] = typeof initial === 'function' ? initial() : initial;
+    return [harness.slots[index], (value: unknown) => {
+      harness.slots[index] = typeof value === 'function' ? value(harness.slots[index]) : value;
+      harness.dirty = true;
+    }];
+  },
+  useRef: (current: unknown) => {
+    const index = harness.cursor++;
+    return harness.slots[index] ??= { current };
+  },
+  useEffect: (effect: () => void | (() => void), deps: unknown[]) => {
+    const index = harness.cursor++;
+    const previous = harness.slots[index] as unknown[] | undefined;
+    if (!previous || deps.some((value, i) => !Object.is(value, previous[i]))) {
+      harness.slots[index] = deps;
+      const cleanup = effect();
+      if (cleanup) harness.cleanups.push(cleanup);
+    }
+  },
+}));
+vi.mock('../../../lib/cloud/authentication/cloudAccess', () => ({
+  downloadCloudFile: vi.fn(),
+  previewCloudUrl: vi.fn(),
+}));
+vi.mock('../../shared/common', () => ({
+  Progress: () => null,
+  Sheet: () => null,
+}));
+
+const connection: LibraryConnection = {
+  provider: 'streamstudio-library', tenantId: 'tenant', clientId: 'client',
+  serviceAddress: 'https://library.example.test/', remembered: true,
+};
+const file: CloudFile = {
+  kind: 'file', name: 'clip.mp4', path: 'Reels/clip.mp4', size: 10,
+  modified: 100, contentType: 'video/mp4', assetVersion: 2,
+};
+interface Props {
+  children?: ReactNode;
+  'aria-label'?: string;
+  role?: string;
+  onClick?: () => void;
+  onError?: (event: { currentTarget: HTMLMediaElement }) => void;
+  onLoadedMetadata?: (event: { currentTarget: HTMLMediaElement }) => void;
+  onPlay?: () => void;
+  onPause?: () => void;
+  src?: string;
+  ref?: { current: unknown };
+}
+let nodes: ReactElement<Props>[];
+
+function render() {
+  harness.cursor = 0;
+  harness.dirty = false;
+  nodes = [];
+  const visit = (node: ReactNode) => Children.forEach(node, (child) => {
+    if (isValidElement<Props>(child)) {
+      nodes.push(child);
+      visit(child.props.children);
+    }
+  });
+  visit(Preview({ connection, file, name: file.name }));
+}
+
+async function settle() {
+  for (let i = 0; i < 10; i++) {
+    await Promise.resolve();
+    if (harness.dirty) render();
+  }
+}
+
+beforeEach(() => {
+  harness.slots = [];
+  harness.cursor = 0;
+  harness.effects = [];
+  harness.cleanups = [];
+  vi.clearAllMocks();
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+it('retries expired preview grants, retains position/resume intent, keeps retry available on failure, and aborts on unmount', async () => {
+  vi.mocked(previewCloudUrl)
+    .mockResolvedValueOnce('https://shared.blob.core.windows.net/library/clip.mp4?sig=initial')
+    .mockRejectedValueOnce(new Error('refresh failed'))
+    .mockResolvedValueOnce('https://shared.blob.core.windows.net/library/clip.mp4?sig=renewed');
+  render();
+  await settle();
+
+  const media = {
+    currentTime: 42, paused: false, ended: false,
+    play: vi.fn(async () => {}),
+  } as unknown as HTMLMediaElement;
+  const video = nodes.find((node) => node.type === 'video');
+  video?.props.onError?.({ currentTarget: media });
+  render();
+
+  const firstRetry = nodes.find((node) => node.type === 'button'
+    && Children.toArray(node.props.children).includes('Refresh preview'));
+  expect(firstRetry).toBeDefined();
+  firstRetry?.props.onClick?.();
+  await settle();
+  expect(nodes.find((node) => node.props.role === 'alert')).toBeDefined();
+  expect(nodes.find((node) => node.type === 'button'
+    && Children.toArray(node.props.children).includes('Refresh preview'))).toBeDefined();
+
+  const secondRetry = nodes.find((node) => node.type === 'button'
+    && Children.toArray(node.props.children).includes('Refresh preview'));
+  secondRetry?.props.onClick?.();
+  await settle();
+
+  const resumed = {
+    currentTime: 0, paused: true, ended: false,
+    play: vi.fn(async () => {}),
+  } as unknown as HTMLMediaElement;
+  const renewedVideo = nodes.find((node) => node.type === 'video');
+  expect(renewedVideo?.props.src).toContain('sig=renewed');
+  renewedVideo?.props.onLoadedMetadata?.({ currentTarget: resumed });
+  expect(resumed.currentTime).toBe(42);
+  expect(resumed.play).toHaveBeenCalledOnce();
+
+  vi.mocked(previewCloudUrl).mockReturnValueOnce(new Promise(() => {}));
+  renewedVideo?.props.onError?.({ currentTarget: resumed });
+  render();
+  nodes.find((node) => node.type === 'button'
+    && Children.toArray(node.props.children).includes('Refresh preview'))?.props.onClick?.();
+  const pendingSignal = vi.mocked(previewCloudUrl).mock.calls.at(-1)?.[2];
+  harness.cleanups.forEach((cleanup) => cleanup());
+  expect(pendingSignal?.aborted).toBe(true);
+  expect(vi.mocked(previewCloudUrl)).toHaveBeenCalledTimes(4);
+});

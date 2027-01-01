@@ -4,7 +4,12 @@ beforeEach(() => {
   vi.resetModules();
   vi.stubGlobal('window', new EventTarget());
   vi.stubGlobal('location', { hash: '', replace: vi.fn() });
-  vi.stubGlobal('history', { back: vi.fn() });
+  const browser = {
+    state: null as unknown,
+    back: vi.fn(),
+    replaceState: vi.fn((state: unknown) => { browser.state = state; }),
+  };
+  vi.stubGlobal('history', browser);
 });
 
 afterEach(() => vi.unstubAllGlobals());
@@ -104,6 +109,39 @@ it('keeps the cloud entry eligible after returning from its project', async () =
   goHome();
   expect(history.back).toHaveBeenCalledTimes(2);
   expect(location.replace).not.toHaveBeenCalled();
+});
+
+it('restores a directly opened cloud entry without rewinding into external history', async () => {
+  location.hash = '#/cloud';
+  history.replaceState({ cloudPosition: { prefix: 'folder/' } }, '');
+  const { openProject, goHome } = await load();
+  openProject('p_4');
+  const cloudState = vi.mocked(history.replaceState).mock.calls.at(-2)?.[0];
+  const projectState = history.state;
+  expect(cloudState.cloudPosition).toEqual({ prefix: 'folder/' });
+  window.dispatchEvent(new Event('hashchange'));
+  goHome();
+  expect(history.back).toHaveBeenCalledOnce();
+
+  history.replaceState(cloudState, '');
+  location.hash = '#/cloud';
+  window.dispatchEvent(new Event('hashchange'));
+  goHome();
+  expect(history.back).toHaveBeenCalledOnce();
+  expect(location.replace).toHaveBeenCalledWith('#/');
+
+  // Forward to the project and Back to cloud must restore each entry's policy.
+  history.replaceState(projectState, '');
+  location.hash = '#/p/p_4';
+  window.dispatchEvent(new Event('hashchange'));
+  goHome();
+  expect(history.back).toHaveBeenCalledTimes(2);
+  history.replaceState(cloudState, '');
+  location.hash = '#/cloud';
+  window.dispatchEvent(new Event('hashchange'));
+  goHome();
+  expect(history.back).toHaveBeenCalledTimes(2);
+  expect(location.replace).toHaveBeenCalledTimes(2);
 });
 
 it('goes Home by replacing when the screen was opened directly', async () => {

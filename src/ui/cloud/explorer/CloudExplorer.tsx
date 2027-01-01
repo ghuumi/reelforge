@@ -212,6 +212,9 @@ export function CloudExplorer() {
   const mounted = useRef(false);
   const pendingRestore = useRef<BrowsePosition | null>(initialPosition);
   const restoreMarker = useRef<string | null>(null);
+  const leavingRef = useRef(false);
+  const currentListing = useRef({ conn, entries, prefix, scope });
+  currentListing.current = { conn, entries, prefix, scope };
 
   const canList = conn !== null && canBrowse(conn);
 
@@ -308,6 +311,8 @@ export function CloudExplorer() {
   }, [prefix, canList]);
 
   const go = useCallback((path: string) => {
+    pendingRestore.current = null;
+    restoreMarker.current = null;
     setPrefix(path);
     setSelected(new Set());
     setQuery('');
@@ -331,6 +336,8 @@ export function CloudExplorer() {
     setReadState(null);
   };
   const toggleScope = () => {
+    pendingRestore.current = null;
+    restoreMarker.current = null;
     setScope((s) => (s === 'all' ? 'folder' : 'all'));
     setSelected(new Set());
   };
@@ -434,7 +441,10 @@ export function CloudExplorer() {
 
   useEffect(() => {
     if (!conn || status !== 'ready' || typeof window === 'undefined') return;
-    const saved = pendingRestore.current?.target === targetOf(conn) ? pendingRestore.current : null;
+    if (leaving || leavingRef.current) return;
+    const pending = pendingRestore.current;
+    const saved = pending && pending.target === targetOf(conn) && pending.prefix === prefix && pending.scope === scope
+      ? pending : null;
     if (saved?.anchorPath && next && !entries.some((entry) => entry.path === saved.anchorPath)) {
       if (loadingMore) return;
       if (restoreMarker.current !== next) {
@@ -459,10 +469,14 @@ export function CloudExplorer() {
       scrollY,
     });
     const persist = () => {
+      if (leavingRef.current) return;
       window.clearTimeout(timer);
-      timer = window.setTimeout(() => saveBrowsePosition(position(window.scrollY)), 80);
+      timer = window.setTimeout(() => {
+        if (!leavingRef.current) saveBrowsePosition(position(window.scrollY));
+      }, 80);
     };
     const restore = () => {
+      if (leavingRef.current) return;
       window.scrollTo({ top: saved?.scrollY ?? 0 });
       saveBrowsePosition(position(window.scrollY));
     };
@@ -477,16 +491,16 @@ export function CloudExplorer() {
       window.clearTimeout(timer);
       window.cancelAnimationFrame(frame);
     };
-  }, [conn, status, prefix, scope, query, kind, range, readState, anchorPath, entries, next, loadingMore]);
+  }, [conn, status, prefix, scope, query, kind, range, readState, anchorPath, entries, next, loadingMore, leaving]);
 
-  const persistReturnPosition = (nextAnchor: string | null) => {
+  const persistReturnPosition = (nextAnchor: string | null, scrollY: number) => {
     if (!conn) return;
     setAnchorPath(nextAnchor);
     saveBrowsePosition({
       target: targetOf(conn)!,
       prefix, scope, query, kind, range, readState,
       anchorPath: nextAnchor,
-      scrollY: currentScrollY(),
+      scrollY,
     });
   };
 
@@ -524,11 +538,22 @@ export function CloudExplorer() {
     if (!conn || transferAbort.current || files.length === 0) return;
     const options = track('download', files.length);
     try {
-      const result = await downloadToDevice(conn, files, { ...options, onSaved: (file) => remember(conn, file, 'downloadedAt') });
+      const result = await downloadToDevice(conn, files, { ...options, onSaved: (file) => {
+        remember(conn, file, 'downloadedAt');
+        const current = currentListing.current;
+        if (mounted.current && current.conn && targetOf(current.conn) === targetOf(conn)
+          && current.entries.some((entry) => entry.kind === 'file'
+            && cloudActivityKey(current.conn!, entry) === cloudActivityKey(conn, file))) {
+          setSelected((selection) => {
+            const remaining = new Set(selection);
+            remaining.delete(file.path);
+            return remaining;
+          });
+        }
+      } });
       toast(downloadSummary(result), result.saved > 0 ? 'success' : 'info');
       if (result.saved > 0) {
         haptic('medium');
-        if (mounted.current) clearSelection();
       }
       if (result.missing.length > 0 && mounted.current) refresh();
     } catch (error) {
@@ -565,6 +590,12 @@ export function CloudExplorer() {
         return;
       }
       // The folder's history entry and any sheet have to be gone before opening another route.
+      const scrollY = currentScrollY();
+      const current = currentListing.current;
+      const loaded = current.conn && targetOf(current.conn) === targetOf(conn)
+        && current.prefix === prefix && current.scope === scope ? current.entries : entries;
+      const frontier = loaded.at(-1)?.path ?? null;
+      leavingRef.current = true;
       setLeaving(true);
       setDetail(null);
       setConnecting(false);
@@ -575,7 +606,7 @@ export function CloudExplorer() {
         navigating = true;
         return;
       }
-      persistReturnPosition(usable[0]?.path ?? null);
+      persistReturnPosition(frontier, scrollY);
       const missingPaths = new Set(missing.map((file) => file.path));
       const retained = usable.filter((file) => !missingPaths.has(file.path));
       const cloudActivityKeys = retained.map((file) => cloudActivityKey(conn, file));
@@ -585,7 +616,10 @@ export function CloudExplorer() {
       toast(stopText(error, latest.current, 'Fetching'), isAbortError(error) ? 'info' : 'error');
     } finally {
       untrack();
-      if (!navigating && mounted.current) setLeaving(false);
+      if (!navigating && mounted.current) {
+        leavingRef.current = false;
+        setLeaving(false);
+      }
     }
   };
 
@@ -737,6 +771,7 @@ export function CloudExplorer() {
           <button
             className="icon-btn cx-filter-button"
             data-active={range !== null || readState !== null ? 'true' : undefined}
+            aria-pressed={range !== null || readState !== null}
             aria-label="Filter cloud files"
             aria-haspopup="dialog"
             onClick={() => setPicking(true)}

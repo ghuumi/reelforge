@@ -29,13 +29,22 @@ export function parseRoute(hash: string): Route {
 let current: Route = typeof location !== 'undefined' ? parseRoute(location.hash) : { name: 'home' };
 /** Subscribers notified only after the hash changes to a meaningfully different route. */
 const listeners = new Set<() => void>();
-/** Whether the editor entry was pushed on top of Home (so leaving can simply go back). */
+/** Whether the current screen has a previous in-app entry to return to. */
 let pushedFromHome = false;
+const cloudBackState = 'reelforgeCloudCanGoBack';
+const cloudProjectState = 'reelforgeCloudProject';
 
 if (typeof window !== 'undefined') {
   window.addEventListener('hashchange', () => {
     const next = parseRoute(location.hash);
     if (next.name === 'home') pushedFromHome = false;
+    else if (next.name === 'cloud' && current.name === 'editor') {
+      const saved = history.state?.[cloudBackState];
+      if (typeof saved === 'boolean') pushedFromHome = saved;
+    }
+    else if (next.name === 'editor' && history.state?.[cloudProjectState] === true) {
+      pushedFromHome = true;
+    }
     if (next.name !== current.name || (next.name === 'editor' && current.name === 'editor' && next.id !== current.id)) {
       current = next;
       listeners.forEach((l) => l());
@@ -70,9 +79,20 @@ export function useRoute(): Route {
  * Close any sheet first, since its history entry is the one a replace would take.
  */
 export function openProject(id: string, opts: { replace?: boolean } = {}) {
+  const fromCloud = !opts.replace && parseRoute(location.hash).name === 'cloud';
+  if (fromCloud) {
+    const state = typeof history.state === 'object' && history.state !== null ? history.state : {};
+    history.replaceState({ ...state, [cloudBackState]: pushedFromHome }, '');
+  }
   pushedFromHome = true;
   if (opts.replace) location.replace(`#/p/${id}`);
-  else location.hash = `#/p/${id}`;
+  else {
+    location.hash = `#/p/${id}`;
+    if (fromCloud) {
+      const state = typeof history.state === 'object' && history.state !== null ? history.state : {};
+      history.replaceState({ ...state, [cloudProjectState]: true }, '');
+    }
+  }
 }
 
 type StudioSource = { file: File; from: 'cloud' | 'screen' };
@@ -124,7 +144,7 @@ export function openNewsroom() {
 /**
  * Returns to Home through history when this module opened a detail screen from Home.
  * Otherwise it replaces the hash, avoiding an unexpected jump through an external history entry.
- * Returning to another in-app screen keeps the marker until that screen is left or Home is reached.
+ * A cloud entry restores its own marker when returning from a project.
  */
 export function goHome() {
   if (pushedFromHome) {

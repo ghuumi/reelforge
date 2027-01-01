@@ -50,6 +50,20 @@ it('isolates sources, file paths and replacements but not refreshed SAS credenti
   expect(cloudActivityKey(connection, { ...file, modified: 200 })).not.toBe(key);
 });
 
+it('treats a new shared-library asset version as unread without changing direct identities', () => {
+  const library = {
+    provider: 'streamstudio-library', tenantId: 'tenant', clientId: 'client',
+    serviceAddress: 'https://library.example.test/', remembered: true,
+  } as const;
+  const first = { ...file, assetVersion: 1 };
+  const replacement = { ...first, assetVersion: 2 };
+  const key = cloudActivityKey(library, first);
+  recordCloudActivity(key, 'downloadedAt');
+  expect(cloudReadState(readCloudActivity(cloudActivityKey(library, replacement)))).toBe('unread');
+  expect(cloudActivityKey(connection, first)).toBe(cloudActivityKey(connection, file));
+  expect(cloudActivityKey(library, file)).not.toBe(key);
+});
+
 it('surfaces invalid or unavailable local storage instead of silently reporting success', () => {
   const key = cloudActivityKey(connection, file);
   localStorage.setItem(key, '{"downloadedAt":"wrong"}');

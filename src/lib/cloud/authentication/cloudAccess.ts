@@ -58,8 +58,8 @@ export const downloadCloudFile = (connection: CloudConnection, path: string, opt
 export const signedCloudUrl = (connection: CloudConnection, path: string) =>
   connection.provider === 'streamstudio-library' ? null : signedBlobUrl(connection, path);
 
-export async function previewCloudUrl(connection: CloudConnection, path: string, signal?: AbortSignal): Promise<string | null> {
+export async function previewCloudUrl(connection: CloudConnection, path: string, signal?: AbortSignal, refresh = false): Promise<string | null> {
   return connection.provider === 'streamstudio-library'
-    ? signedLibraryUrl(connection, path, signal)
+    ? signedLibraryUrl(connection, path, signal, refresh)
     : signedBlobUrl(connection, path);
 }

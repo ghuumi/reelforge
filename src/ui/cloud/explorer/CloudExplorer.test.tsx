@@ -7,6 +7,7 @@ import type { CloudFile } from '../../../lib/cloud/storage/cloudStorage';
 import { downloadToDevice, fetchAsFiles, type DeviceDownload } from '../../../lib/cloud/transfers/cloudTransfer';
 import { startProject } from '../../editor/actions';
 import { openStudioSource } from '../../../lib/navigation/route';
+import { afterClosing } from '../../../lib/navigation/back';
 import { CloudExplorer } from './CloudExplorer';
 import { CloudFileSheet } from './CloudFileSheet';
 import { CalendarSheet } from './CalendarSheet';
@@ -43,7 +44,7 @@ vi.mock('react', async (original) => ({
   useCallback: (callback: unknown) => callback,
 }));
 vi.mock('react-dom', () => ({ createPortal: (node: ReactNode) => node }));
-vi.mock('../../../lib/navigation/back', () => ({ useBack: vi.fn(), afterClosing: async () => {} }));
+vi.mock('../../../lib/navigation/back', () => ({ useBack: vi.fn(), afterClosing: vi.fn(async () => {}) }));
 vi.mock('../../../lib/cloud/authentication/cloudAccess', () => ({
   readBrowseConnection: () => harness.connection,
   availableBrowseConnections: () => ({ direct: harness.connection?.provider === 'azure-blob' ? harness.connection : source, library: harness.library }),
@@ -73,7 +74,7 @@ const file: CloudFile = {
 };
 interface Props {
   children?: ReactNode; entry?: CloudFile; activity?: CloudActivity; readState?: string;
-  'aria-label'?: string; type?: string; checked?: boolean;
+  'aria-label'?: string; 'aria-pressed'?: boolean; type?: string; checked?: boolean;
   onClick?: () => void; onClose?: () => void; onToggle?: (path: string) => void; onFile?: (file: CloudFile) => void;
   onChange?: (event: { target: { value?: string; checked?: boolean } }) => void;
 }
@@ -123,9 +124,11 @@ function showReadFiles() {
   button('Apply')!.props.onClick!();
   render();
 }
-function installCloudHistory(state: unknown = null) {
+function installCloudHistory(state: unknown = null, deferFrames = false) {
   let current = state;
   let scrollY = 128;
+  const listeners = new Set<() => void>();
+  const frames: FrameRequestCallback[] = [];
   const scrollTo = vi.fn((options: ScrollToOptions) => {
     scrollY = typeof options.top === 'number' ? options.top : scrollY;
   });
@@ -137,17 +140,26 @@ function installCloudHistory(state: unknown = null) {
   vi.stubGlobal('window', {
     get scrollY() { return scrollY; },
     scrollTo,
-    addEventListener: vi.fn(),
-    removeEventListener: vi.fn(),
+    addEventListener: vi.fn((type: string, listener: () => void) => { if (type === 'scroll') listeners.add(listener); }),
+    removeEventListener: vi.fn((type: string, listener: () => void) => { if (type === 'scroll') listeners.delete(listener); }),
     setTimeout: (callback: TimerHandler, delay?: number) => setTimeout(callback, delay),
     clearTimeout: (id: number) => clearTimeout(id),
-    requestAnimationFrame: (callback: FrameRequestCallback) => { callback(0); return 1; },
+    requestAnimationFrame: (callback: FrameRequestCallback) => {
+      if (deferFrames) frames.push(callback);
+      else callback(0);
+      return 1;
+    },
     cancelAnimationFrame: vi.fn(),
   });
-  return { state: () => current, scrollTo };
+  return {
+    state: () => current, scrollTo,
+    setScroll: (value: number) => { scrollY = value; for (const listener of listeners) listener(); },
+    flushFrames: () => { for (const callback of frames.splice(0)) callback(0); },
+  };
 }
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(afterClosing).mockImplementation(async () => {});
   harness.slots = [];
   harness.effects = [];
   harness.connection = source;
@@ -294,10 +306,110 @@ it('hides read files by default and lets the View Unread checkbox reveal them', 
   render();
   await settle();
   expect(nodes.some((node) => node.props.entry?.path === file.path)).toBe(false);
+  expect(find((node) => node.props['aria-label'] === 'Filter cloud files')['aria-pressed']).toBe(true);
 
   showReadFiles();
+  expect(find((node) => node.props['aria-label'] === 'Filter cloud files')['aria-pressed']).toBe(false);
   expect(row().readState).toBe('read');
   expect(row().activity).toEqual({ readState: 'read', downloadedAt: expect.any(Number) });
+});
+
+it.each(['failure', 'cancellation'])('retains only unsaved selections after a partial download %s', async (outcome) => {
+  const other = { ...file, path: 'other.mp4', name: 'other.mp4' };
+  vi.mocked(listCloudFiles).mockResolvedValue({ files: [file, other], folders: [], nextMarker: null, prefix: '' });
+  let reject!: (error: Error) => void;
+  vi.mocked(downloadToDevice).mockReturnValueOnce(new Promise((_, fail) => { reject = fail; }));
+  render();
+  await settle();
+  row().onToggle!(file.path);
+  row().onToggle!(other.path);
+  render();
+  button('Download')!.props.onClick!();
+  const options = vi.mocked(downloadToDevice).mock.calls[0][2];
+  options?.onSaved?.(file);
+  reject(outcome === 'cancellation' ? Object.assign(new Error('Cancelled'), { name: 'AbortError' }) : new Error('Offline'));
+  await settle();
+  expect(nodes.some((node) => node.props.entry?.path === file.path)).toBe(false);
+  expect(nodes.some((node) => node.type === 'b' && Children.toArray(node.props.children).join('') === '1 selected')).toBe(true);
+  vi.mocked(downloadToDevice).mockResolvedValueOnce({ saved: 1, missing: [], folder: null });
+  button('Download')!.props.onClick!();
+  expect(vi.mocked(downloadToDevice).mock.calls[1][1]).toEqual([other]);
+});
+
+it('saves the last loaded entry as the project return frontier', async () => {
+  const later = { ...file, path: 'later.mp4', name: 'later.mp4' };
+  const browser = installCloudHistory();
+  vi.mocked(listCloudFiles)
+    .mockResolvedValueOnce({ files: [file], folders: [], nextMarker: 'next-page', prefix: '' })
+    .mockResolvedValueOnce({ files: [later], folders: [], nextMarker: null, prefix: '' });
+  vi.mocked(fetchAsFiles).mockResolvedValue({ files: [new File(['video'], file.name)], missing: [] });
+  render();
+  await settle();
+  button('Load more files')!.props.onClick!();
+  await settle();
+  row().onToggle!(file.path);
+  render();
+  button('Start project')!.props.onClick!();
+  await settle();
+  expect(browser.state()).toMatchObject({ rfCloudBrowse: { anchorPath: later.path, scrollY: 128 } });
+});
+
+it.each(['folder', 'scope'])('abandons pending restoration when the %s changes', async (change) => {
+  installCloudHistory({
+    rfCloudBrowse: {
+      target: source.containerUrl, prefix: 'Reels/', scope: 'folder', query: '', kind: 'all',
+      range: null, readState: null, anchorPath: 'Reels/later.mp4', scrollY: 640,
+    },
+  });
+  vi.mocked(listCloudFiles)
+    .mockReturnValueOnce(new Promise(() => {}))
+    .mockResolvedValueOnce({ files: [file], folders: [], nextMarker: 'new-page', prefix: '' });
+  render();
+  if (change === 'folder') find((node) => node.props['aria-label'] === 'Up one folder').onClick!();
+  else button('Include subfolders')!.props.onClick!();
+  render();
+  await settle();
+  expect(listCloudFiles).toHaveBeenCalledTimes(2);
+  expect(window.scrollTo).not.toHaveBeenCalledWith({ top: 640 });
+});
+
+it('captures folder scroll before closing history and ignores scroll events while leaving', async () => {
+  const browser = installCloudHistory({
+    rfCloudBrowse: {
+      target: source.containerUrl, prefix: 'Reels/', scope: 'folder', query: '', kind: 'all',
+      range: null, readState: null, anchorPath: null, scrollY: 200,
+    },
+  });
+  vi.mocked(fetchAsFiles).mockResolvedValue({ files: [new File(['video'], file.name)], missing: [] });
+  vi.mocked(afterClosing).mockImplementation(async () => { browser.setScroll(20); });
+  render();
+  await settle();
+  browser.setScroll(650);
+  row().onToggle!(file.path);
+  render();
+  button('Start project')!.props.onClick!();
+  await settle();
+  expect(browser.state()).toMatchObject({ rfCloudBrowse: { prefix: 'Reels/', scrollY: 650 } });
+});
+
+it('ignores a queued scroll restoration after navigation begins', async () => {
+  const browser = installCloudHistory({
+    rfCloudBrowse: {
+      target: source.containerUrl, prefix: 'Reels/', scope: 'folder', query: '', kind: 'all',
+      range: null, readState: null, anchorPath: null, scrollY: 200,
+    },
+  }, true);
+  vi.mocked(fetchAsFiles).mockResolvedValue({ files: [new File(['video'], file.name)], missing: [] });
+  vi.mocked(afterClosing).mockImplementation(async () => { browser.flushFrames(); });
+  render();
+  await settle();
+  browser.setScroll(650);
+  row().onToggle!(file.path);
+  render();
+  button('Start project')!.props.onClick!();
+  await settle();
+  expect(browser.scrollTo).not.toHaveBeenCalledWith({ top: 200 });
+  expect(browser.state()).toMatchObject({ rfCloudBrowse: { prefix: 'Reels/', scrollY: 650 } });
 });
 
 const extractionViews = [

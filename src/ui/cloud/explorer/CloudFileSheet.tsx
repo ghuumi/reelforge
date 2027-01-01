@@ -67,7 +67,7 @@ interface PreviewProps {
  * A SAS or scoped library grant plays straight from storage. Direct Microsoft sign-in has no link to
  * hand the player, so a small file is loaded into memory on request instead.
  */
-function Preview({ connection, file, name }: PreviewProps) {
+export function Preview({ connection, file, name }: PreviewProps) {
   const kind = fileKind(file.name, file.contentType);
   const [preview, setPreview] = useState<string | null | undefined>(undefined);
   const [loaded, setLoaded] = useState<string | null>(null);
@@ -75,6 +75,11 @@ function Preview({ connection, file, name }: PreviewProps) {
   const [problem, setProblem] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   const abort = useRef<AbortController | null>(null);
+  const previewAbort = useRef<AbortController | null>(null);
+  const media = useRef<HTMLMediaElement | null>(null);
+  const position = useRef(0);
+  const playing = useRef(false);
+  const failedMedia = useRef(false);
   const url = preview ?? loaded;
 
   useEffect(() => {
@@ -82,6 +87,10 @@ function Preview({ connection, file, name }: PreviewProps) {
       setPreview(null);
       return;
     }
+    position.current = 0;
+    playing.current = false;
+    failedMedia.current = false;
+    setLoaded(null);
     const controller = new AbortController();
     setPreview(undefined);
     setFailed(false);
@@ -94,9 +103,17 @@ function Preview({ connection, file, name }: PreviewProps) {
           setProblem(errorMessage(error, 'Could not load the preview address.'));
         }
       });
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      abort.current?.abort();
+      previewAbort.current?.abort();
+      previewAbort.current = null;
+    };
   }, [connection, file.path, kind]);
-  useEffect(() => () => abort.current?.abort(), []);
+  useEffect(() => () => {
+    abort.current?.abort();
+    previewAbort.current?.abort();
+  }, []);
   useEffect(() => () => {
     if (loaded) URL.revokeObjectURL(loaded);
   }, [loaded]);
@@ -122,6 +139,46 @@ function Preview({ connection, file, name }: PreviewProps) {
     }
   };
 
+  const broken = (element?: HTMLMediaElement) => {
+    if (element && Number.isFinite(element.currentTime)) position.current = element.currentTime;
+    if (element && !element.paused) playing.current = true;
+    failedMedia.current = true;
+    setFailed(true);
+  };
+
+  const restorePosition = (element: HTMLMediaElement) => {
+    if (position.current > 0 && element.currentTime !== position.current) {
+      element.currentTime = position.current;
+    }
+    if (playing.current) void element.play().catch(() => {});
+  };
+
+  const refreshPreview = async () => {
+    if (connection.provider !== 'streamstudio-library') return;
+    if (media.current) {
+      position.current = Number.isFinite(media.current.currentTime) ? media.current.currentTime : position.current;
+    }
+    const controller = new AbortController();
+    previewAbort.current = controller;
+    setFailed(false);
+    failedMedia.current = false;
+    setProblem(null);
+    setPreview(undefined);
+    try {
+      const next = await previewCloudUrl(connection, file.path, controller.signal, true);
+      if (!controller.signal.aborted) setPreview(next);
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setPreview(null);
+        failedMedia.current = true;
+        setFailed(true);
+        setProblem(errorMessage(error, 'Could not refresh the preview.'));
+      }
+    } finally {
+      if (previewAbort.current === controller) previewAbort.current = null;
+    }
+  };
+
   const Icon = kind === 'audio' ? Music : kind === 'image' ? ImageIcon : kind === 'video' ? Play : FileIcon;
 
   if (preview === undefined) {
@@ -134,15 +191,24 @@ function Preview({ connection, file, name }: PreviewProps) {
   }
 
   if (url && !failed && kind !== 'other') {
-    const broken = () => setFailed(true);
     return (
       <div className={`cx-preview ${kind}`}>
-        {kind === 'image' && <img src={url} alt={name} onError={broken} />}
-        {kind === 'video' && <video src={url} controls playsInline preload="metadata" aria-label={name} onError={broken} />}
+        {kind === 'image' && <img src={url} alt={name} onError={() => broken()} />}
+        {kind === 'video' && (
+          <video ref={(element) => { media.current = element; }} src={url} controls playsInline preload="metadata" aria-label={name}
+            onLoadedMetadata={(event) => restorePosition(event.currentTarget)}
+            onPlay={() => { if (!failedMedia.current) playing.current = true; }}
+            onPause={() => { if (!failedMedia.current) playing.current = false; }}
+            onError={(event) => broken(event.currentTarget)} />
+        )}
         {kind === 'audio' && (
           <>
             <Music size={36} aria-hidden />
-            <audio src={url} controls preload="metadata" aria-label={name} onError={broken} />
+            <audio ref={(element) => { media.current = element; }} src={url} controls preload="metadata" aria-label={name}
+              onLoadedMetadata={(event) => restorePosition(event.currentTarget)}
+              onPlay={() => { if (!failedMedia.current) playing.current = true; }}
+              onPause={() => { if (!failedMedia.current) playing.current = false; }}
+              onError={(event) => broken(event.currentTarget)} />
           </>
         )}
       </div>
@@ -168,6 +234,9 @@ function Preview({ connection, file, name }: PreviewProps) {
               ? 'No preview for this kind of file.'
               : 'Too large to preview here. Download it to watch.'}
         </p>
+      )}
+      {failed && connection.provider === 'streamstudio-library' && (
+        <button className="secondary-btn" onClick={() => void refreshPreview()}>Refresh preview</button>
       )}
       {problem && <p className="error-text" role="alert">{problem}</p>}
     </div>
