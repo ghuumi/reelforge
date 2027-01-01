@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   connectLibrary, disconnectLibrary, hashLibraryBlob, listLibrary, parseLibraryGrant, parseLibrarySetup,
-  readLibraryConnection, restoreLibraryConnection, uploadLibraryReel, downloadLibraryFile,
+  readLibraryConnection, restoreLibraryConnection, uploadLibraryReel, downloadLibraryFile, signedLibraryUrl,
   isLibrarySettingsTrusted, trustLibrarySettings,
   type LibraryAsset, type LibraryConnection,
 } from './cloudLibrary';
@@ -188,6 +188,14 @@ describe('shared catalog navigation and transfer', () => {
     expect(String(target)).toContain('/library/assets/reel-1/v2.mp4?sig=temporary');
     expect(new Headers(init?.headers).get('authorization')).toBeNull();
     expect(http.mock.calls).toHaveLength(3);
+  });
+  it('resolves a shared-library thumbnail through an asset-scoped grant without downloading the file', async () => {
+    http.mockResolvedValueOnce(json({ assets: [asset] })).mockResolvedValueOnce(json(grant));
+    const file = (await listLibrary(connection, { delimiter: null })).files[0];
+    const url = await signedLibraryUrl(connection, file.path);
+    expect(url).toContain('/library/assets/reel-1/v2.mp4?sig=temporary');
+    expect(http.mock.calls).toHaveLength(2);
+    expect(http.mock.calls[1][1]).toMatchObject({ method: 'POST' });
   });
   it('rejects a corrupt managed file rather than importing or saving it', async () => {
     http.mockResolvedValueOnce(json({ assets: [asset] })).mockResolvedValueOnce(json(grant)).mockResolvedValueOnce(new Response('wrong'));

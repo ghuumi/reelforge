@@ -6,7 +6,7 @@ import {
 } from '../authentication/azureIdentity';
 import {
   cleanCloudFolderPath,
-  CloudStorageError, suspendCloudStorage, downloadAzureBlob, notifyCloudConnectionChanged,
+  CloudStorageError, suspendCloudStorage, downloadAzureBlob, notifyCloudConnectionChanged, signedBlobUrl,
   uploadAzureBlobAt, type AzureSasConnection, type CloudFile, type CloudListing,
   type CloudUpload, type DownloadOptions, type ListOptions, type UploadProgress, type UploadRetry,
 } from './cloudStorage';
@@ -20,6 +20,7 @@ const PREFIX = 'streamstudio-cloud-v1:';
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const HASH_CHUNK = 3 * 1024 * 1024;
 const MAX_FILE = 64 * 1024 ** 3;
+const GRANT_EXPIRY_BUFFER = 30 * 1000;
 
 export interface LibrarySettings {
   tenantId: string;
@@ -54,6 +55,7 @@ let current: LibraryConnection | null = null;
 let generation = 0;
 let restoring: Promise<LibraryConnection | null> | null = null;
 const assets = new Map<string, LibraryAsset>();
+const grants = new Map<string, { connection: AzureSasConnection; path: string; expiresAt: number; asset: LibraryAsset }>();
 
 export function validateSettings(raw: LibrarySettings): LibrarySettings {
   if (typeof raw?.tenantId !== 'string' || typeof raw.clientId !== 'string' || typeof raw.serviceAddress !== 'string') {
@@ -191,6 +193,7 @@ export async function disconnectLibrary(): Promise<void> {
   await signOutMicrosoft();
   current = null;
   assets.clear();
+  grants.clear();
   notifyCloudConnectionChanged();
 }
 
@@ -358,16 +361,37 @@ export function parseLibraryGrant(grant: Grant, asset: LibraryAsset): { connecti
 }
 
 export async function downloadLibraryFile(connection: LibraryConnection, path: string, options: DownloadOptions = {}): Promise<Blob> {
-  const id = decodeURIComponent(path.split('/').at(-1) ?? '');
-  const asset = assets.get(assetKey(connection, id));
-  if (!asset) throw new CloudStorageError('Refresh the library before downloading this file.', { code: 'not-found' });
-  const grant = await broker<Grant>(connection, `library/assets/${encodeURIComponent(id)}/download-grant`, 'POST', undefined, options.signal);
-  const target = parseLibraryGrant(grant, asset);
-  const blob = await downloadAzureBlob(target.connection, target.path, { ...options, size: asset.bytes, contentType: asset.mimeType });
+  const { connection: targetConnection, path: targetPath, asset } = await libraryTransferTarget(connection, path, options.signal);
+  const blob = await downloadAzureBlob(targetConnection, targetPath, { ...options, size: asset.bytes, contentType: asset.mimeType });
   if (blob.size !== asset.bytes || (!asset.readOnly && (!/^[0-9a-f]{64}$/.test(asset.sha256) || await hashLibraryBlob(blob, options.signal) !== asset.sha256))) {
     throw new CloudStorageError('The downloaded file did not match the library. Refresh and download it again.');
   }
   return blob;
+}
+
+async function libraryTransferTarget(connection: LibraryConnection, path: string, signal?: AbortSignal) {
+  throwIfAborted(signal);
+  const id = decodeURIComponent(path.split('/').at(-1) ?? '');
+  const asset = assets.get(assetKey(connection, id));
+  if (!asset) throw new CloudStorageError('Refresh the library before downloading this file.', { code: 'not-found' });
+  const key = `${assetKey(connection, id)}|${asset.assetVersion}`;
+  const cached = grants.get(key);
+  if (cached && cached.expiresAt - Date.now() > GRANT_EXPIRY_BUFFER) {
+    return cached;
+  }
+  const grant = await broker<Grant>(connection, `library/assets/${encodeURIComponent(id)}/download-grant`, 'POST', undefined, signal);
+  const target = parseLibraryGrant(grant, asset);
+  const cachedTarget = { ...target, expiresAt: target.connection.expiresAt, asset };
+  grants.set(key, cachedTarget);
+  return cachedTarget;
+}
+
+/** Short-lived, asset-scoped Azure URL used only for native image/video previews. */
+export async function signedLibraryUrl(connection: LibraryConnection, path: string, signal?: AbortSignal): Promise<string> {
+  const target = await libraryTransferTarget(connection, path, signal);
+  const url = signedBlobUrl(target.connection, target.path);
+  if (!url) throw new CloudStorageError('The library did not return a preview address.');
+  return url;
 }
 
 interface UploadOptions {

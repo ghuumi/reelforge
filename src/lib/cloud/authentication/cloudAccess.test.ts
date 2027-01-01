@@ -17,13 +17,14 @@ vi.mock('../storage/cloudStorage', () => ({
   canListCloudFiles: () => true,
   listAzureBlobs: vi.fn(),
   downloadAzureBlob: vi.fn(),
-  signedBlobUrl: vi.fn(),
+  signedBlobUrl: vi.fn(() => null),
 }));
 vi.mock('../storage/cloudLibrary', () => ({
   readLibraryConnection: () => fake.library,
   restoreLibraryConnection: async () => { fake.restoreLibrary(); return fake.library; },
   listLibrary: vi.fn(),
   downloadLibraryFile: vi.fn(),
+  signedLibraryUrl: vi.fn(async () => 'https://shared.blob.core.windows.net/library/video.mp4?sig=preview'),
 }));
 
 const direct: AzureBlobConnection = {
@@ -89,5 +90,11 @@ describe('legacy and shared cloud browsing', () => {
     expect(fake.restoreLibrary).toHaveBeenCalledOnce();
     access.selectCloudBrowseSource('library');
     expect(access.readBrowseConnection()).toBe(library);
+  });
+
+  it('resolves a scoped preview link for shared library assets', async () => {
+    fake.library = library;
+    const access = await import('./cloudAccess');
+    await expect(access.previewCloudUrl(library, 'Reels/id')).resolves.toContain('sig=preview');
   });
 });

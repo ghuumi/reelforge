@@ -64,8 +64,9 @@ export function useRoute(): Route {
  * Opens a project by appending a hash-history entry from the current screen.
  * The entry is marked as having a previous in-app screen so `goHome` can try one history rewind.
  *
- * `replace` swaps the current entry instead, for a screen that exists only to make the project (the camera, the
- * cloud files): leaving the editor then goes Home, not back to a recording or a list that has been used up.
+ * `replace` swaps the current entry instead, for a screen that should not be revisited (such as the camera):
+ * leaving the editor then goes Home, not back to the recording screen. Cloud files keeps its entry and view
+ * state, so leaving a project returns to the selected folder and list position.
  * Close any sheet first, since its history entry is the one a replace would take.
  */
 export function openProject(id: string, opts: { replace?: boolean } = {}) {
@@ -123,10 +124,10 @@ export function openNewsroom() {
 /**
  * Returns to Home through history when this module opened a detail screen from Home.
  * Otherwise it replaces the hash, avoiding an unexpected jump through an external history entry.
+ * Returning to another in-app screen keeps the marker until that screen is left or Home is reached.
  */
 export function goHome() {
   if (pushedFromHome) {
-    pushedFromHome = false;
     history.back();
   } else {
     location.replace('#/');

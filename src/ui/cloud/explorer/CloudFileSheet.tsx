@@ -2,7 +2,7 @@ import { Clapperboard, Download, File as FileIcon, Image as ImageIcon, Music, Pl
 import { useEffect, useRef, useState } from 'react';
 import { displayName, fileKind, isVisual, mimeFor, relativeFolder } from '../../../lib/cloud/transfers/cloudBrowse';
 import type { CloudFile } from '../../../lib/cloud/storage/cloudStorage';
-import { downloadCloudFile, signedCloudUrl, type CloudConnection } from '../../../lib/cloud/authentication/cloudAccess';
+import { downloadCloudFile, previewCloudUrl, type CloudConnection } from '../../../lib/cloud/authentication/cloudAccess';
 import { errorMessage } from '../../../lib/shared/errors';
 import { formatBytes } from '../../../lib/shared/util';
 import { Progress, Sheet } from '../../shared/common';
@@ -64,19 +64,38 @@ interface PreviewProps {
 }
 
 /**
- * A SAS link plays straight from the container. A Microsoft-signed connection has no link to hand
- * the player, so a small file is loaded into memory on request instead.
+ * A SAS or scoped library grant plays straight from storage. Direct Microsoft sign-in has no link to
+ * hand the player, so a small file is loaded into memory on request instead.
  */
 function Preview({ connection, file, name }: PreviewProps) {
   const kind = fileKind(file.name, file.contentType);
-  const direct = signedCloudUrl(connection, file.path);
+  const [preview, setPreview] = useState<string | null | undefined>(undefined);
   const [loaded, setLoaded] = useState<string | null>(null);
   const [progress, setProgress] = useState<number | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   const abort = useRef<AbortController | null>(null);
-  const url = direct ?? loaded;
+  const url = preview ?? loaded;
 
+  useEffect(() => {
+    if (kind === 'other') {
+      setPreview(null);
+      return;
+    }
+    const controller = new AbortController();
+    setPreview(undefined);
+    setFailed(false);
+    setProblem(null);
+    void previewCloudUrl(connection, file.path, controller.signal)
+      .then((next) => { if (!controller.signal.aborted) setPreview(next); })
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) {
+          setPreview(null);
+          setProblem(errorMessage(error, 'Could not load the preview address.'));
+        }
+      });
+    return () => controller.abort();
+  }, [connection, file.path, kind]);
   useEffect(() => () => abort.current?.abort(), []);
   useEffect(() => () => {
     if (loaded) URL.revokeObjectURL(loaded);
@@ -105,6 +124,15 @@ function Preview({ connection, file, name }: PreviewProps) {
 
   const Icon = kind === 'audio' ? Music : kind === 'image' ? ImageIcon : kind === 'video' ? Play : FileIcon;
 
+  if (preview === undefined) {
+    return (
+      <div className="cx-preview empty" role="status">
+        <Icon size={36} aria-hidden />
+        <p className="note">Loading preview…</p>
+      </div>
+    );
+  }
+
   if (url && !failed && kind !== 'other') {
     const broken = () => setFailed(true);
     return (
@@ -121,7 +149,7 @@ function Preview({ connection, file, name }: PreviewProps) {
     );
   }
 
-  const canLoad = !direct && kind !== 'other' && file.size <= PREVIEW_LIMIT;
+  const canLoad = preview === null && kind !== 'other' && file.size <= PREVIEW_LIMIT;
   return (
     <div className="cx-preview empty">
       <Icon size={36} aria-hidden />

@@ -9,6 +9,7 @@ import { startProject } from '../../editor/actions';
 import { openStudioSource } from '../../../lib/navigation/route';
 import { CloudExplorer } from './CloudExplorer';
 import { CloudFileSheet } from './CloudFileSheet';
+import { CalendarSheet } from './CalendarSheet';
 import { StorageAccountSheet } from '../accounts/StorageAccountSheet';
 
 const harness = vi.hoisted(() => ({
@@ -51,6 +52,7 @@ vi.mock('../../../lib/cloud/authentication/cloudAccess', () => ({
   canBrowse: () => true,
   connectionLabel: () => 'Storage',
   listCloudFiles: vi.fn(),
+  previewCloudUrl: vi.fn(async () => null),
 }));
 vi.mock('../../../lib/cloud/transfers/cloudTransfer', () => ({
   downloadToDevice: vi.fn(), fetchAsFiles: vi.fn(), downloadSummary: () => 'Downloaded', overallFraction: () => 0,
@@ -70,9 +72,10 @@ const file: CloudFile = {
   kind: 'file', name: 'clip.mp4', path: 'clip.mp4', size: 10, modified: 100, contentType: 'video/mp4',
 };
 interface Props {
-  children?: ReactNode; entry?: CloudFile; activity?: CloudActivity; 'aria-label'?: string;
+  children?: ReactNode; entry?: CloudFile; activity?: CloudActivity; readState?: string;
+  'aria-label'?: string; type?: string; checked?: boolean;
   onClick?: () => void; onClose?: () => void; onToggle?: (path: string) => void; onFile?: (file: CloudFile) => void;
-  onChange?: (event: { target: { value: string } }) => void;
+  onChange?: (event: { target: { value?: string; checked?: boolean } }) => void;
 }
 let nodes: ReactElement<Props>[];
 function render() {
@@ -82,6 +85,9 @@ function render() {
   const visit = (node: ReactNode) => Children.forEach(node, (child) => {
     if (isValidElement<ComponentProps<typeof CloudFileSheet>>(child) && child.type === CloudFileSheet) {
       return visit(CloudFileSheet(child.props));
+    }
+    if (isValidElement<ComponentProps<typeof CalendarSheet>>(child) && child.type === CalendarSheet) {
+      return visit(CalendarSheet(child.props));
     }
     if (isValidElement<Props>(child)) { nodes.push(child); visit(child.props.children); }
   });
@@ -107,6 +113,38 @@ async function switchSource(connection: CloudConnection) {
   harness.connection = connection;
   find((node) => node.type === StorageAccountSheet).onClose!();
   await settle();
+}
+function showReadFiles() {
+  find((node) => node.props['aria-label'] === 'Filter cloud files').onClick!();
+  render();
+  const checkbox = find((node) => node.type === 'input' && node.props.type === 'checkbox');
+  checkbox.onChange!({ target: { checked: false } });
+  render();
+  button('Apply')!.props.onClick!();
+  render();
+}
+function installCloudHistory(state: unknown = null) {
+  let current = state;
+  let scrollY = 128;
+  const scrollTo = vi.fn((options: ScrollToOptions) => {
+    scrollY = typeof options.top === 'number' ? options.top : scrollY;
+  });
+  vi.stubGlobal('location', { hash: '#/cloud', href: 'https://reelly.example/#/cloud' });
+  vi.stubGlobal('history', {
+    get state() { return current; },
+    replaceState(next: unknown) { current = next; },
+  });
+  vi.stubGlobal('window', {
+    get scrollY() { return scrollY; },
+    scrollTo,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    setTimeout: (callback: TimerHandler, delay?: number) => setTimeout(callback, delay),
+    clearTimeout: (id: number) => clearTimeout(id),
+    requestAnimationFrame: (callback: FrameRequestCallback) => { callback(0); return 1; },
+    cancelAnimationFrame: vi.fn(),
+  });
+  return { state: () => current, scrollTo };
 }
 beforeEach(() => {
   vi.clearAllMocks();
@@ -151,13 +189,15 @@ it('keeps late download callbacks isolated by source and file revision in displa
   const otherSource = { ...source, containerUrl: 'https://other.blob.core.windows.net/media' };
   recordCloudActivity(cloudActivityKey(otherSource, file), 'projectCreatedAt');
   await switchSource(otherSource);
-  expect(row().activity).toEqual({ projectCreatedAt: expect.any(Number) });
+  showReadFiles();
+  expect(row().activity).toEqual({ readState: 'read', projectCreatedAt: expect.any(Number) });
   options?.onSaved?.(file);
   await settle();
-  expect(row().activity).toEqual({ projectCreatedAt: expect.any(Number) });
-  expect(readCloudActivity(cloudActivityKey(source, file))).toEqual({ downloadedAt: expect.any(Number) });
+  expect(row().activity).toEqual({ readState: 'read', projectCreatedAt: expect.any(Number) });
+  expect(readCloudActivity(cloudActivityKey(source, file))).toEqual({ readState: 'read', downloadedAt: expect.any(Number) });
 
   await switchSource(source);
+  showReadFiles();
   expect(row().activity?.downloadedAt).toEqual(expect.any(Number));
   vi.mocked(listCloudFiles).mockResolvedValue({ files: [{ ...file, modified: 200 }], folders: [], nextMarker: null, prefix: '' });
   find((node) => node.props['aria-label'] === 'Refresh').onClick!();
@@ -181,9 +221,83 @@ it('hands only fetched file identities to the editor without marking project cre
   find((node) => node.type === 'button' && Children.toArray(node.props.children).includes('Start project')).onClick!();
   await settle();
   expect(startProject).toHaveBeenCalledWith(fetched, {
-    replace: true, cloudActivityKeys: [cloudActivityKey(source, file)],
+    cloudActivityKeys: [cloudActivityKey(source, file)],
   });
-  expect(readCloudActivity(cloudActivityKey(source, file))).toEqual({});
+  expect(readCloudActivity(cloudActivityKey(source, file))).toEqual({ readState: 'read' });
+});
+
+it('keeps the cloud history entry and saves the selected folder position before opening a project', async () => {
+  const browser = installCloudHistory();
+  const secretSource = { ...source, containerUrl: `${source.containerUrl}?sig=secret-token` } satisfies CloudConnection;
+  harness.connection = secretSource;
+  vi.mocked(fetchAsFiles).mockResolvedValue({ files: [new File(['video'], file.name)], missing: [] });
+  render();
+  await settle();
+  row().onToggle!(file.path);
+  render();
+  button('Start project')!.props.onClick!();
+  await settle();
+
+  expect(startProject).toHaveBeenCalledWith(expect.any(Array), {
+    cloudActivityKeys: [cloudActivityKey(secretSource, file)],
+  });
+  expect(browser.state()).toMatchObject({
+    rfCloudBrowse: {
+      target: source.containerUrl, prefix: '', scope: 'folder', readState: 'unread',
+      anchorPath: file.path, scrollY: 128,
+    },
+  });
+  expect(JSON.stringify(browser.state())).not.toContain('secret-token');
+});
+
+it('restores the saved cloud folder, filters and scroll position on return', async () => {
+  const browser = installCloudHistory({
+    rfCloudBrowse: {
+      target: source.containerUrl, prefix: 'Reels/', scope: 'all', query: 'clip', kind: 'video',
+      range: null, readState: null, anchorPath: file.path, scrollY: 412,
+    },
+  });
+  render();
+  await settle();
+
+  expect(listCloudFiles).toHaveBeenCalledWith(source, {
+    prefix: 'Reels/', delimiter: null, signal: expect.any(AbortSignal),
+  });
+  expect(browser.scrollTo).toHaveBeenCalledWith({ top: 412 });
+});
+
+it('loads earlier continuation pages until the returning video position is available', async () => {
+  const earlier = { ...file, path: 'Reels/older.mp4', name: 'older.mp4' };
+  const target = { ...file, path: 'Reels/clip.mp4' };
+  installCloudHistory({
+    rfCloudBrowse: {
+      target: source.containerUrl, prefix: 'Reels/', scope: 'folder', query: '', kind: 'all',
+      range: null, readState: null, anchorPath: target.path, scrollY: 640,
+    },
+  });
+  vi.mocked(listCloudFiles)
+    .mockReset()
+    .mockResolvedValueOnce({ files: [earlier], folders: [], nextMarker: 'next-page', prefix: 'Reels/' })
+    .mockResolvedValueOnce({ files: [target], folders: [], nextMarker: null, prefix: 'Reels/' });
+
+  render();
+  await settle();
+
+  expect(listCloudFiles).toHaveBeenLastCalledWith(source, {
+    prefix: 'Reels/', delimiter: '/', marker: 'next-page', signal: expect.any(AbortSignal),
+  });
+  expect(window.scrollTo).toHaveBeenCalledWith({ top: 640 });
+});
+
+it('hides read files by default and lets the View Unread checkbox reveal them', async () => {
+  recordCloudActivity(cloudActivityKey(source, file), 'downloadedAt');
+  render();
+  await settle();
+  expect(nodes.some((node) => node.props.entry?.path === file.path)).toBe(false);
+
+  showReadFiles();
+  expect(row().readState).toBe('read');
+  expect(row().activity).toEqual({ readState: 'read', downloadedAt: expect.any(Number) });
 });
 
 const extractionViews = [

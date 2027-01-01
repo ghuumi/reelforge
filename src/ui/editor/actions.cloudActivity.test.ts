@@ -58,7 +58,7 @@ it('hands cloud identities through project creation without prematurely marking 
   await importAndInsert(pending!.files, 'main', pending!);
   expect(useEditor.getState().project?.main).toMatchObject([{ mediaId: asset.id }]);
   expect(readCloudActivity(keys[0])).toEqual({});
-  expect(readCloudActivity(keys[1])).toEqual({ projectCreatedAt: expect.any(Number) });
+  expect(readCloudActivity(keys[1])).toEqual({ readState: 'read', projectCreatedAt: expect.any(Number) });
   expect(takePendingImport(project.id)).toBeNull();
 });
 

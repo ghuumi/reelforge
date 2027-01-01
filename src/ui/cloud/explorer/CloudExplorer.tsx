@@ -2,12 +2,12 @@ import {
   ArrowLeft,
   Check,
   ChevronRight,
-  CalendarDays,
   Clapperboard,
   Cloud,
   CloudOff,
   Download,
   File as FileIcon,
+  Filter,
   Film,
   Folder,
   Image as ImageIcon,
@@ -34,7 +34,6 @@ import {
   isVisual,
   mergeEntries,
   parentPrefix,
-  rangeLabel,
   relativeFolder,
   selectedFiles,
   selectionSummary,
@@ -47,10 +46,13 @@ import {
   type SortKey,
 } from '../../../lib/cloud/transfers/cloudBrowse';
 import type { CloudEntry, CloudFile } from '../../../lib/cloud/storage/cloudStorage';
-import { cloudActivityKey, readCloudActivity, recordCloudActivity, type CloudActivity } from '../../../lib/cloud/transfers/cloudActivity';
+import {
+  CloudReadState, cloudActivityKey, cloudReadState, markCloudActivityRead, readCloudActivity, recordCloudActivity,
+  type CloudActivity, type CloudActivityAction,
+} from '../../../lib/cloud/transfers/cloudActivity';
 import {
   availableBrowseConnections, canBrowse, listCloudFiles, readBrowseConnection, restoreBrowseConnection,
-  selectCloudBrowseSource, signedCloudUrl, connectionLabel, type CloudConnection,
+  selectCloudBrowseSource, previewCloudUrl, connectionLabel, type CloudConnection,
 } from '../../../lib/cloud/authentication/cloudAccess';
 import { downloadSummary, downloadToDevice, fetchAsFiles, overallFraction, type TransferProgress } from '../../../lib/cloud/transfers/cloudTransfer';
 import { plural } from '../../../lib/shared/format';
@@ -74,6 +76,18 @@ interface Prefs {
   sort: SortKey;
 }
 
+interface BrowsePosition {
+  target: string;
+  prefix: string;
+  scope: Scope;
+  query: string;
+  kind: KindFilter;
+  range: DayRange | null;
+  readState: CloudReadState | null;
+  anchorPath: string | null;
+  scrollY: number;
+}
+
 interface Transfer {
   action: 'download' | 'project' | 'extract';
   count: number;
@@ -81,6 +95,7 @@ interface Transfer {
 }
 
 const PREFS_KEY = 'rf-cloud-view';
+const POSITION_STATE_KEY = 'rfCloudBrowse';
 /** Files for a project are held in memory before it opens, so a very large set is worth a warning. */
 const LARGE_PROJECT_BYTES = 1024 ** 3;
 
@@ -107,8 +122,52 @@ const readPrefs = (): Prefs => {
 
 const labelOf = connectionLabel;
 const canExtract = (file: CloudFile) => import.meta.env.MODE === 'experimental' && fileKind(file.name, file.contentType) !== 'other';
-const targetOf = (connection: CloudConnection | null) => connection?.provider === 'streamstudio-library'
-  ? `${connection.serviceAddress}|${connection.tenantId}|${connection.clientId}` : connection?.containerUrl;
+function targetOf(connection: CloudConnection | null): string | undefined {
+  if (!connection) return undefined;
+  const url = new URL(connection.provider === 'streamstudio-library' ? connection.serviceAddress : connection.containerUrl);
+  const address = `${url.origin}${url.pathname.replace(/\/+$/, '')}`;
+  return connection.provider === 'streamstudio-library'
+    ? `${address}|${connection.tenantId}|${connection.clientId}`
+    : address;
+}
+
+function readBrowsePosition(target: string | undefined): BrowsePosition | null {
+  if (!target || typeof location === 'undefined' || !/^#\/cloud\b/.test(location.hash) || typeof history === 'undefined') return null;
+  const state = history.state;
+  if (typeof state !== 'object' || state === null) return null;
+  const value = (state as Record<string, unknown>)[POSITION_STATE_KEY] as Partial<BrowsePosition> | undefined;
+  if (
+    !value || value.target !== target || typeof value.prefix !== 'string'
+    || (value.scope !== 'folder' && value.scope !== 'all')
+    || typeof value.query !== 'string' || !KINDS.some((item) => item.id === value.kind)
+    || !(value.readState === null || value.readState === CloudReadState.Read || value.readState === CloudReadState.Unread)
+    || !(typeof value.anchorPath === 'string' || value.anchorPath === null)
+    || typeof value.scrollY !== 'number' || !Number.isFinite(value.scrollY) || value.scrollY < 0
+  ) return null;
+  const range = value.range;
+  if (
+    range !== null
+    && (
+      typeof range !== 'object'
+      || typeof range.from !== 'string'
+      || typeof range.to !== 'string'
+      || !/^\d{4}-\d{2}-\d{2}$/.test(range.from)
+      || !/^\d{4}-\d{2}-\d{2}$/.test(range.to)
+      || range.from > range.to
+    )
+  ) return null;
+  return value as BrowsePosition;
+}
+
+function saveBrowsePosition(position: BrowsePosition): void {
+  if (typeof location === 'undefined' || !/^#\/cloud\b/.test(location.hash) || typeof history === 'undefined') return;
+  const current = typeof history.state === 'object' && history.state !== null
+    ? history.state as Record<string, unknown> : {};
+  history.replaceState({ ...current, [POSITION_STATE_KEY]: position }, '', location.href);
+}
+
+const currentScrollY = () => typeof window === 'undefined' ? 0 : window.scrollY;
+
 /** What to tell the person when a transfer stops: cancelled part-way, or failed. */
 function stopText(error: unknown, progress: TransferProgress | null, verb: string): string {
   if (isAbortError(error)) {
@@ -120,12 +179,17 @@ function stopText(error: unknown, progress: TransferProgress | null, verb: strin
 /** Browse the shared catalog or direct container, then download or start a project from what you pick. */
 export function CloudExplorer() {
   const [conn, setConn] = useState<CloudConnection | null>(() => readBrowseConnection());
+  const initialPosition = useRef(readBrowsePosition(targetOf(conn))).current;
   const [prefs, setPrefs] = useState<Prefs>(readPrefs);
-  const [prefix, setPrefix] = useState('');
-  const [scope, setScope] = useState<Scope>('folder');
-  const [query, setQuery] = useState('');
-  const [kind, setKind] = useState<KindFilter>('all');
-  const [range, setRange] = useState<DayRange | null>(null);
+  const [prefix, setPrefix] = useState(initialPosition?.prefix ?? '');
+  const [scope, setScope] = useState<Scope>(initialPosition?.scope ?? 'folder');
+  const [query, setQuery] = useState(initialPosition?.query ?? '');
+  const [kind, setKind] = useState<KindFilter>(initialPosition?.kind ?? 'all');
+  const [range, setRange] = useState<DayRange | null>(initialPosition?.range ?? null);
+  const [readState, setReadState] = useState<CloudReadState | null>(
+    initialPosition ? initialPosition.readState : CloudReadState.Unread,
+  );
+  const [anchorPath, setAnchorPath] = useState<string | null>(initialPosition?.anchorPath ?? null);
   const [picking, setPicking] = useState(false);
   const [entries, setEntries] = useState<CloudEntry[]>([]);
   const [activity, setActivity] = useState<Record<string, CloudActivity>>({});
@@ -146,6 +210,8 @@ export function CloudExplorer() {
   const crumbsRef = useRef<HTMLOListElement>(null);
   const firstPrefix = useRef(true);
   const mounted = useRef(false);
+  const pendingRestore = useRef<BrowsePosition | null>(initialPosition);
+  const restoreMarker = useRef<string | null>(null);
 
   const canList = conn !== null && canBrowse(conn);
 
@@ -169,7 +235,21 @@ export function CloudExplorer() {
     mounted.current = true;
     // On a cold start the explorer can open before Android has handed back a kept sign-in.
     void restoreBrowseConnection().then((restored) => {
-      if (restored && mounted.current) setConn(restored);
+      if (restored && mounted.current) {
+        setConn(restored);
+        const saved = readBrowsePosition(targetOf(restored));
+        if (saved) {
+          pendingRestore.current = saved;
+          restoreMarker.current = null;
+          setPrefix(saved.prefix);
+          setScope(saved.scope);
+          setQuery(saved.query);
+          setKind(saved.kind);
+          setRange(saved.range);
+          setReadState(saved.readState);
+          setAnchorPath(saved.anchorPath);
+        }
+      }
     }).catch((error: unknown) => {
       if (mounted.current) { setProblem(explainCloudError(error)); setStatus('error'); }
     });
@@ -231,16 +311,24 @@ export function CloudExplorer() {
     setPrefix(path);
     setSelected(new Set());
     setQuery('');
+    setAnchorPath(null);
   }, []);
   const up = () => (prefix ? go(parentPrefix(prefix)) : goHome());
   const refresh = () => setReloads((n) => n + 1);
-  const openFile = useCallback((file: CloudFile) => setDetail(file), []);
-  const toggle = useCallback((path: string) => setSelected((s) => toggleSelected(s, path)), []);
+  const openFile = useCallback((file: CloudFile) => {
+    setAnchorPath(file.path);
+    setDetail(file);
+  }, []);
+  const toggle = useCallback((path: string) => {
+    setAnchorPath(path);
+    setSelected((s) => toggleSelected(s, path));
+  }, []);
   const clearSelection = () => setSelected(new Set());
   const clearFilters = () => {
     setQuery('');
     setKind('all');
     setRange(null);
+    setReadState(null);
   };
   const toggleScope = () => {
     setScope((s) => (s === 'all' ? 'folder' : 'all'));
@@ -255,10 +343,16 @@ export function CloudExplorer() {
   const closeConnection = () => {
     const now = readBrowseConnection();
     if (targetOf(now) !== targetOf(conn)) {
+      pendingRestore.current = null;
+      restoreMarker.current = null;
       setPrefix('');
       setScope('folder');
       setSelected(new Set());
       setQuery('');
+      setKind('all');
+      setRange(null);
+      setReadState(CloudReadState.Unread);
+      setAnchorPath(null);
     }
     setConn(now);
     setConnecting(false);
@@ -269,10 +363,16 @@ export function CloudExplorer() {
     selectCloudBrowseSource(source);
     const next = readBrowseConnection();
     if (targetOf(next) !== targetOf(conn)) {
+      pendingRestore.current = null;
+      restoreMarker.current = null;
       setPrefix('');
       setScope('folder');
       setSelected(new Set());
       setQuery('');
+      setKind('all');
+      setRange(null);
+      setReadState(CloudReadState.Unread);
+      setAnchorPath(null);
     }
     setConn(next);
   };
@@ -300,18 +400,95 @@ export function CloudExplorer() {
     }
   };
 
+  const rememberRead = (connection: CloudConnection, file: CloudFile) => {
+    try {
+      const key = cloudActivityKey(connection, file);
+      const saved = markCloudActivityRead(key);
+      if (mounted.current) setActivity((current) => ({ ...current, [key]: saved }));
+    } catch (error) {
+      console.error('Could not save local cloud read state', error);
+      toast('The project opened, but its read state could not be saved on this device.', 'error');
+    }
+  };
+
   const visible = useMemo(
-    () => sortEntries(filterEntries(entries, { query, kind, range }), prefs.sort),
-    [entries, query, kind, range, prefs.sort],
+    () => sortEntries(filterEntries(entries, {
+      query,
+      kind,
+      range,
+      readState,
+      readStateOf: conn
+        ? (file) => cloudReadState(activity[cloudActivityKey(conn, file)])
+        : undefined,
+    }), prefs.sort),
+    [entries, query, kind, range, readState, prefs.sort, conn, activity],
   );
   const visibleFiles = useMemo(() => visible.filter((e): e is CloudFile => e.kind === 'file'), [visible]);
   const allFiles = useMemo(() => entries.filter((e): e is CloudFile => e.kind === 'file'), [entries]);
   const chosen = useMemo(() => selectedFiles(allFiles, selected), [allFiles, selected]);
   const summary = useMemo(() => selectionSummary(chosen), [chosen]);
-  const filtering = query.trim() !== '' || kind !== 'all' || range !== null;
+  const filtering = query.trim() !== '' || kind !== 'all' || range !== null || readState !== null;
   const allSelected = visibleFiles.length > 0 && visibleFiles.every((f) => selected.has(f.path));
 
   const selectAll = () => setSelected(new Set(visibleFiles.map((f) => f.path)));
+
+  useEffect(() => {
+    if (!conn || status !== 'ready' || typeof window === 'undefined') return;
+    const saved = pendingRestore.current?.target === targetOf(conn) ? pendingRestore.current : null;
+    if (saved?.anchorPath && next && !entries.some((entry) => entry.path === saved.anchorPath)) {
+      if (loadingMore) return;
+      if (restoreMarker.current !== next) {
+        restoreMarker.current = next;
+        void loadMore();
+        return;
+      }
+    }
+    pendingRestore.current = null;
+    restoreMarker.current = null;
+    let frame = 0;
+    let timer = 0;
+    const position = (scrollY: number): BrowsePosition => ({
+      target: targetOf(conn)!,
+      prefix,
+      scope,
+      query,
+      kind,
+      range,
+      readState,
+      anchorPath,
+      scrollY,
+    });
+    const persist = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => saveBrowsePosition(position(window.scrollY)), 80);
+    };
+    const restore = () => {
+      window.scrollTo({ top: saved?.scrollY ?? 0 });
+      saveBrowsePosition(position(window.scrollY));
+    };
+    if (saved) {
+      frame = window.requestAnimationFrame(restore);
+    } else {
+      saveBrowsePosition(position(window.scrollY));
+    }
+    window.addEventListener('scroll', persist, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', persist);
+      window.clearTimeout(timer);
+      window.cancelAnimationFrame(frame);
+    };
+  }, [conn, status, prefix, scope, query, kind, range, readState, anchorPath, entries, next, loadingMore]);
+
+  const persistReturnPosition = (nextAnchor: string | null) => {
+    if (!conn) return;
+    setAnchorPath(nextAnchor);
+    saveBrowsePosition({
+      target: targetOf(conn)!,
+      prefix, scope, query, kind, range, readState,
+      anchorPath: nextAnchor,
+      scrollY: currentScrollY(),
+    });
+  };
 
   /** Registers one transfer and hands back what the lib needs to run and report it. */
   const track = (action: Transfer['action'], count: number) => {
@@ -332,7 +509,7 @@ export function CloudExplorer() {
     if (mounted.current) setTransfer(null);
   };
 
-  const remember = (connection: CloudConnection, file: CloudFile, action: keyof CloudActivity) => {
+  const remember = (connection: CloudConnection, file: CloudFile, action: CloudActivityAction) => {
     try {
       const key = cloudActivityKey(connection, file);
       const saved = recordCloudActivity(key, action);
@@ -387,7 +564,7 @@ export function CloudExplorer() {
         if (mounted.current) refresh();
         return;
       }
-      // The folder's history entry and any sheet have to be gone before the route is replaced.
+      // The folder's history entry and any sheet have to be gone before opening another route.
       setLeaving(true);
       setDetail(null);
       setConnecting(false);
@@ -398,9 +575,12 @@ export function CloudExplorer() {
         navigating = true;
         return;
       }
+      persistReturnPosition(usable[0]?.path ?? null);
       const missingPaths = new Set(missing.map((file) => file.path));
-      const cloudActivityKeys = usable.filter((file) => !missingPaths.has(file.path)).map((file) => cloudActivityKey(conn, file));
-      navigating = await startProject(fetched, { replace: true, cloudActivityKeys });
+      const retained = usable.filter((file) => !missingPaths.has(file.path));
+      const cloudActivityKeys = retained.map((file) => cloudActivityKey(conn, file));
+      navigating = await startProject(fetched, { cloudActivityKeys });
+      if (navigating) for (const file of retained) rememberRead(conn, file);
     } catch (error) {
       toast(stopText(error, latest.current, 'Fetching'), isAbortError(error) ? 'info' : 'error');
     } finally {
@@ -537,6 +717,7 @@ export function CloudExplorer() {
         anySelected={summary.count > 0}
         note={scope === 'all' && entry.kind === 'file' ? relativeFolder(entry.path, prefix) : ''}
         activity={entry.kind === 'file' ? activity[cloudActivityKey(conn, entry)] : undefined}
+        readState={entry.kind === 'file' ? cloudReadState(activity[cloudActivityKey(conn, entry)]) : CloudReadState.Unread}
         onFolder={go}
         onFile={openFile}
         onToggle={toggle}
@@ -553,15 +734,15 @@ export function CloudExplorer() {
               {allSelected ? 'Clear' : 'Select all'}
             </button>
           )}
-          <button className="chip" aria-pressed={range !== null} aria-haspopup="dialog" onClick={() => setPicking(true)}>
-            <CalendarDays size={14} aria-hidden />{' '}
-            {range ? `${range.from === range.to ? 'On' : 'Dates'} ${rangeLabel(range)}` : 'On this date'}
+          <button
+            className="icon-btn cx-filter-button"
+            data-active={range !== null || readState !== null ? 'true' : undefined}
+            aria-label="Filter cloud files"
+            aria-haspopup="dialog"
+            onClick={() => setPicking(true)}
+          >
+            <Filter size={19} aria-hidden />
           </button>
-          {range && (
-            <button className="icon-btn" aria-label="Clear date filter" onClick={() => setRange(null)}>
-              <X size={14} aria-hidden />
-            </button>
-          )}
           <label className="cx-sort">
             <span>Sort</span>
             <select className="input" value={prefs.sort} onChange={(e) => setPref({ sort: e.target.value as SortKey })}>
@@ -576,11 +757,13 @@ export function CloudExplorer() {
         {visible.length === 0 ? (
           <div className="empty cx-empty">
             <Search size={40} aria-hidden />
-            <b>Nothing matches</b>
+            <b>{readState === CloudReadState.Unread && range === null && !query.trim() && kind === 'all' ? 'No unread files here' : 'Nothing matches'}</b>
             <p>
               {next
                 ? 'Only the files loaded so far were searched. Load more to keep looking.'
-                : 'Try a different word or date, or clear the filters.'}
+                : readState === CloudReadState.Unread
+                  ? 'Everything loaded here has been read, or is outside the current filters.'
+                  : 'Try a different word or date, or change the filters.'}
             </p>
             <div className="cx-empty-actions">
               <button className="secondary-btn" onClick={clearFilters}>
@@ -791,7 +974,16 @@ export function CloudExplorer() {
           />,
           document.body,
         )}
-      {picking && createPortal(<CalendarSheet value={range} onChange={setRange} onClose={() => setPicking(false)} />, document.body)}
+      {picking && createPortal(
+        <CalendarSheet
+          value={range}
+          readState={readState}
+          onChange={setRange}
+          onReadStateChange={setReadState}
+          onClose={() => setPicking(false)}
+        />,
+        document.body,
+      )}
       {connecting && createPortal(<StorageAccountSheet onClose={closeConnection} onBrowse={closeConnection} />, document.body)}
     </main>
   );
@@ -806,13 +998,14 @@ interface ItemProps {
   /** the subfolder a file sits in, shown in the flat "include subfolders" view */
   note: string;
   activity?: CloudActivity;
+  readState: CloudReadState;
   onFolder: (path: string) => void;
   onFile: (file: CloudFile) => void;
   onToggle: (path: string) => void;
 }
 
 /** One folder, or one file with its select circle. Memoised so progress updates don't redraw a long listing. */
-const Item = memo(function Item({ entry, conn, view, selected, anySelected, note, activity, onFolder, onFile, onToggle }: ItemProps) {
+const Item = memo(function Item({ entry, conn, view, selected, anySelected, note, activity, readState, onFolder, onFile, onToggle }: ItemProps) {
   if (entry.kind === 'folder') {
     return (
       <li className="cx-item cx-folder">
@@ -832,7 +1025,7 @@ const Item = memo(function Item({ entry, conn, view, selected, anySelected, note
   const name = displayName(entry.name);
   const meta = [note, formatBytes(entry.size), entry.modified === null ? '' : ago(entry.modified)].filter(Boolean).join(' · ');
   return (
-    <li className="cx-item" data-selected={selected ? 'true' : undefined}>
+    <li className="cx-item" data-selected={selected ? 'true' : undefined} data-cloud-path={entry.path}>
       <button className="cx-check" aria-pressed={selected} aria-label={`Select ${name}`} onClick={() => onToggle(entry.path)}>
         <span>
           <Check size={16} strokeWidth={3} aria-hidden />
@@ -843,12 +1036,12 @@ const Item = memo(function Item({ entry, conn, view, selected, anySelected, note
         <span className="cx-name">
           <b>{name}</b>
           <small>{meta}</small>
-          {(activity?.downloadedAt !== undefined || activity?.projectCreatedAt !== undefined) && (
-            <small>{[
-              activity.downloadedAt !== undefined ? 'Downloaded' : '',
-              activity.projectCreatedAt !== undefined ? 'Project created' : '',
-            ].filter(Boolean).join(' · ')}</small>
-          )}
+          <small className="cx-read-state" data-state={readState}>
+            {[readState === CloudReadState.Read ? 'Read' : 'Unread',
+              activity?.downloadedAt !== undefined ? 'Downloaded' : '',
+              activity?.projectCreatedAt !== undefined ? 'Project created' : '',
+            ].filter(Boolean).join(' · ')}
+          </small>
         </span>
       </button>
     </li>
@@ -873,17 +1066,26 @@ function useNear(enabled: boolean) {
   return [ref, enabled && near] as const;
 }
 
-/**
- * A SAS connection can show the real picture or first frame. A Microsoft-signed one has no link to
- * hand an image tag, so it shows the kind of file; the detail sheet can still load a preview.
- */
+/** Resolves an asset-scoped preview link near the viewport, then shows the real picture or first frame. */
 function Thumb({ conn, file }: { conn: CloudConnection; file: CloudFile }) {
   const kind: FileKind = fileKind(file.name, file.contentType);
-  const url = useMemo(() => (kind === 'image' || kind === 'video' ? signedCloudUrl(conn, file.path) : null), [conn, file.path, kind]);
-  const [ref, near] = useNear(url !== null);
+  const [ref, near] = useNear(kind === 'image' || kind === 'video');
+  const [url, setUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   const Icon = ICONS[kind];
   const extension = kind === 'other' && file.name.includes('.') ? file.name.split('.').pop()!.slice(0, 4).toUpperCase() : '';
+  useEffect(() => {
+    setUrl(null);
+    setFailed(false);
+    if (!near || (kind !== 'image' && kind !== 'video')) return;
+    const abort = new AbortController();
+    void previewCloudUrl(conn, file.path, abort.signal)
+      .then((next) => { if (!abort.signal.aborted) setUrl(next); })
+      .catch((error: unknown) => {
+        if (!abort.signal.aborted && !isAbortError(error)) console.warn('Could not load cloud thumbnail', error);
+      });
+    return () => abort.abort();
+  }, [conn, file.path, kind, near]);
   return (
     <span className="cx-thumb" ref={ref}>
       <Icon size={28} aria-hidden />
@@ -891,7 +1093,15 @@ function Thumb({ conn, file }: { conn: CloudConnection; file: CloudFile }) {
       {url && near && !failed && (kind === 'image' ? (
         <img src={url} alt="" loading="lazy" decoding="async" draggable={false} onError={() => setFailed(true)} />
       ) : (
-        <video src={`${url}#t=0.1`} preload="metadata" muted playsInline tabIndex={-1} aria-hidden onError={() => setFailed(true)} />
+        <video
+          src={`${url}#t=0.1`}
+          preload="metadata"
+          muted
+          playsInline
+          tabIndex={-1}
+          aria-hidden
+          onError={() => setFailed(true)}
+        />
       ))}
       {kind === 'video' && (
         <span className="cx-badge" aria-hidden>

@@ -1,21 +1,25 @@
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { useState } from 'react';
 import { dayKey, spanDays, type DayRange } from '../../../lib/cloud/transfers/cloudBrowse';
+import { CloudReadState } from '../../../lib/cloud/transfers/cloudActivity';
 import { Sheet } from '../../shared/common';
 
 interface Props {
   /** the chosen days, or null for no date filter */
   value: DayRange | null;
+  readState: CloudReadState | null;
   onChange: (range: DayRange | null) => void;
+  onReadStateChange: (state: CloudReadState | null) => void;
   onClose: () => void;
 }
 
-/** Choose one filming day, or opt into an inclusive date range. */
-export function CalendarSheet({ value, onChange, onClose }: Props) {
+/** Filter the cloud list by read state and optionally one filming day or an inclusive span. */
+export function CalendarSheet({ value, readState, onChange, onReadStateChange, onClose }: Props) {
   const today = new Date();
   const initial = value ? new Date(`${value.to}T00:00`) : today;
   const [month, setMonth] = useState(() => new Date(initial.getFullYear(), initial.getMonth(), 1));
   const [draft, setDraft] = useState<DayRange | null>(value);
+  const [draftReadState, setDraftReadState] = useState<CloudReadState | null>(readState);
   const [mode, setMode] = useState<'day' | 'range'>(value && value.from !== value.to ? 'range' : 'day');
   /** after the first tap the next tap ends the span */
   const [ending, setEnding] = useState(false);
@@ -40,12 +44,28 @@ export function CalendarSheet({ value, onChange, onClose }: Props) {
   };
   const finish = (range: DayRange | null) => {
     onChange(range);
+    onReadStateChange(draftReadState);
     onClose();
   };
 
   return (
-    <Sheet title="Filter by date" onClose={onClose} tall closeIcon="x">
+    <Sheet title="Cloud filters" onClose={onClose} tall closeIcon="x">
       <div className="cal">
+        <label className="list-row cx-filter-read">
+          <span className="grow">
+            <b>View Unread</b>
+            <small>Hide files after a download or a new project is created from them.</small>
+          </span>
+          <input
+            type="checkbox"
+            checked={draftReadState === CloudReadState.Unread}
+            onChange={(event) => setDraftReadState(event.target.checked ? CloudReadState.Unread : null)}
+          />
+        </label>
+        <div className="cx-filter-heading">
+          <b>Filter by date</b>
+          <small>Optional. Leave empty to use the read filter alone.</small>
+        </div>
         <div className="chips" role="group" aria-label="Date filter mode">
           <button className="chip" aria-pressed={mode === 'day'} onClick={() => {
             setMode('day');
@@ -104,10 +124,16 @@ export function CalendarSheet({ value, onChange, onClose }: Props) {
           })}
         </div>
         <div className="cal-actions">
-          <button className="secondary-btn" disabled={value === null && draft === null} onClick={() => finish(null)}>
-            Clear dates
+          <button className="secondary-btn" disabled={value === null && readState === null && draft === null && draftReadState === null} onClick={() => {
+            setDraft(null);
+            setDraftReadState(null);
+            onChange(null);
+            onReadStateChange(null);
+            onClose();
+          }}>
+            Clear filters
           </button>
-          <button className="primary-btn" disabled={draft === null} onClick={() => finish(draft)}>
+          <button className="primary-btn" onClick={() => finish(draft)}>
             Apply
           </button>
         </div>

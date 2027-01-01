@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { cloudActivityKey, readCloudActivity, recordCloudActivity } from './cloudActivity';
+import { cloudActivityKey, cloudReadState, markCloudActivityRead, readCloudActivity, recordCloudActivity } from './cloudActivity';
 import type { AzureSasConnection, CloudFile } from '../storage/cloudStorage';
 
 const connection: AzureSasConnection = {
@@ -14,6 +14,7 @@ beforeEach(() => {
   vi.stubGlobal('localStorage', {
     getItem: (key: string) => values.get(key) ?? null,
     setItem: (key: string, value: string) => { values.set(key, value); },
+    removeItem: (key: string) => { values.delete(key); },
   });
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -23,8 +24,21 @@ it('persists independent download and project markers without losing either', ()
   expect(readCloudActivity(key)).toEqual({});
   const downloaded = recordCloudActivity(key, 'downloadedAt');
   expect(readCloudActivity(key)).toEqual(downloaded);
+  expect(downloaded).toMatchObject({ readState: 'read' });
   recordCloudActivity(key, 'projectCreatedAt');
-  expect(readCloudActivity(key)).toEqual({ downloadedAt: downloaded.downloadedAt, projectCreatedAt: expect.any(Number) });
+  expect(readCloudActivity(key)).toEqual({
+    readState: 'read', downloadedAt: downloaded.downloadedAt, projectCreatedAt: expect.any(Number),
+  });
+});
+
+it('uses an explicit read/unread state and migrates old timestamp-only records', () => {
+  const key = cloudActivityKey(connection, file);
+  expect(cloudReadState(readCloudActivity(key))).toBe('unread');
+  localStorage.setItem(key, '{"downloadedAt":123}');
+  expect(readCloudActivity(key)).toEqual({ readState: 'read', downloadedAt: 123 });
+  localStorage.removeItem(key);
+  expect(markCloudActivityRead(key)).toEqual({ readState: 'read' });
+  expect(cloudReadState(readCloudActivity(key))).toBe('read');
 });
 
 it('isolates sources, file paths and replacements but not refreshed SAS credentials', () => {
@@ -39,6 +53,8 @@ it('isolates sources, file paths and replacements but not refreshed SAS credenti
 it('surfaces invalid or unavailable local storage instead of silently reporting success', () => {
   const key = cloudActivityKey(connection, file);
   localStorage.setItem(key, '{"downloadedAt":"wrong"}');
+  expect(() => readCloudActivity(key)).toThrow('Invalid local cloud activity');
+  localStorage.setItem(key, '{"readState":"seen"}');
   expect(() => readCloudActivity(key)).toThrow('Invalid local cloud activity');
   vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('Full'); });
   expect(() => recordCloudActivity('new-key', 'downloadedAt')).toThrow('Full');

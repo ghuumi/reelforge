@@ -90,6 +90,22 @@ it('still pushes a project that is opened from Home', async () => {
   expect(location.replace).not.toHaveBeenCalled();
 });
 
+it('keeps the cloud entry eligible after returning from its project', async () => {
+  const { openCloud, openProject, goHome } = await load();
+  openCloud();
+  window.dispatchEvent(new Event('hashchange'));
+  openProject('p_3');
+  window.dispatchEvent(new Event('hashchange'));
+  goHome();
+  expect(history.back).toHaveBeenCalledOnce();
+
+  location.hash = '#/cloud';
+  window.dispatchEvent(new Event('hashchange'));
+  goHome();
+  expect(history.back).toHaveBeenCalledTimes(2);
+  expect(location.replace).not.toHaveBeenCalled();
+});
+
 it('goes Home by replacing when the screen was opened directly', async () => {
   const { goHome } = await load();
   goHome();
