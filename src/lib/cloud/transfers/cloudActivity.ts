@@ -1,6 +1,7 @@
 import type { CloudConnection } from '../authentication/cloudAccess';
 import type { CloudFile } from '../storage/cloudStorage';
 
+const KEY_PREFIX = 'rf-cloud-activity:';
 export const CloudReadState = { Read: 'read', Unread: 'unread' } as const;
 export type CloudReadState = typeof CloudReadState[keyof typeof CloudReadState];
 export type CloudActivityAction = 'downloadedAt' | 'projectCreatedAt';
@@ -15,15 +16,37 @@ export interface CloudActivity {
 export function cloudActivityKey(connection: CloudConnection, file: CloudFile): string {
   const library = connection.provider === 'streamstudio-library';
   const url = new URL(library ? connection.serviceAddress : connection.containerUrl);
-  return `rf-cloud-activity:${JSON.stringify([
+  return `${KEY_PREFIX}${JSON.stringify([
     connection.provider, url.origin, url.pathname.replace(/\/+$/, ''),
     library ? connection.tenantId : '', file.path, file.size, file.modified,
     ...(library && file.assetVersion !== undefined ? [file.assetVersion] : []),
   ])}`;
 }
 
+function legacyLibraryActivityKey(key: string): string | null {
+  if (!key.startsWith(KEY_PREFIX)) return null;
+  try {
+    const identity: unknown = JSON.parse(key.slice(KEY_PREFIX.length));
+    if (!Array.isArray(identity) || identity.length !== 8
+      || identity[0] !== 'streamstudio-library' || !Number.isInteger(identity[7])) return null;
+    return `${KEY_PREFIX}${JSON.stringify(identity.slice(0, 7))}`;
+  } catch {
+    return null;
+  }
+}
+
+function migrateLegacyLibraryActivity(key: string, saved: string | null): string | null {
+  const legacyKey = legacyLibraryActivityKey(key);
+  if (legacyKey === null) return saved;
+  const legacy = localStorage.getItem(legacyKey);
+  if (legacy === null) return saved;
+  if (saved === null) localStorage.setItem(key, legacy);
+  localStorage.removeItem(legacyKey);
+  return saved ?? legacy;
+}
+
 export function readCloudActivity(key: string): CloudActivity {
-  const saved = localStorage.getItem(key);
+  const saved = migrateLegacyLibraryActivity(key, localStorage.getItem(key));
   if (saved === null) return {};
   const value: unknown = JSON.parse(saved);
   if (typeof value !== 'object' || value === null) throw new Error('Invalid local cloud activity');

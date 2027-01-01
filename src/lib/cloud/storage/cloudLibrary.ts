@@ -200,6 +200,10 @@ export async function disconnectLibrary(): Promise<void> {
   notifyCloudConnectionChanged();
   try {
     await signOutMicrosoft();
+  } catch (error) {
+    throw new CloudStorageError('This device disconnected from the library, but Microsoft sign-out did not finish. Try signing in again if needed.', {
+      code: 'signed-out', cause: error,
+    });
   } finally {
     disconnecting = false;
   }
@@ -369,8 +373,17 @@ export function parseLibraryGrant(grant: Grant, asset: LibraryAsset): { connecti
   };
 }
 
+function throwIfLibraryConnectionChanged(startedGeneration: number, startedDuringDisconnect: boolean): void {
+  if (startedDuringDisconnect || disconnecting || generation !== startedGeneration) {
+    throw new CloudStorageError('The library connection changed while this transfer was loading. Refresh and try again.');
+  }
+}
+
 export async function downloadLibraryFile(connection: LibraryConnection, path: string, options: DownloadOptions = {}): Promise<Blob> {
+  const startedGeneration = generation;
+  const startedDuringDisconnect = disconnecting;
   const { connection: targetConnection, path: targetPath, asset } = await libraryTransferTarget(connection, path, options.signal, false);
+  throwIfLibraryConnectionChanged(startedGeneration, startedDuringDisconnect);
   const blob = await downloadAzureBlob(targetConnection, targetPath, { ...options, size: asset.bytes, contentType: asset.mimeType });
   if (blob.size !== asset.bytes || (!asset.readOnly && (!/^[0-9a-f]{64}$/.test(asset.sha256) || await hashLibraryBlob(blob, options.signal) !== asset.sha256))) {
     throw new CloudStorageError('The downloaded file did not match the library. Refresh and download it again.');
@@ -394,9 +407,7 @@ async function libraryTransferTarget(connection: LibraryConnection, path: string
   }
   const grant = await broker<Grant>(connection, `library/assets/${encodeURIComponent(id)}/download-grant`, 'POST', undefined, signal);
   const target = parseLibraryGrant(grant, asset);
-  if (startedDuringDisconnect || disconnecting || generation !== startedGeneration) {
-    throw new CloudStorageError('The library connection changed while this preview was loading. Refresh and try again.');
-  }
+  throwIfLibraryConnectionChanged(startedGeneration, startedDuringDisconnect);
   const cachedTarget = { ...target, expiresAt: target.connection.expiresAt, asset };
   if (usePreviewCache) grants.set(key, cachedTarget);
   return cachedTarget;
@@ -404,7 +415,10 @@ async function libraryTransferTarget(connection: LibraryConnection, path: string
 
 /** Short-lived, asset-scoped Azure URL used only for native image/video previews. */
 export async function signedLibraryUrl(connection: LibraryConnection, path: string, signal?: AbortSignal, refresh = false): Promise<string> {
+  const startedGeneration = generation;
+  const startedDuringDisconnect = disconnecting;
   const target = await libraryTransferTarget(connection, path, signal, true, refresh);
+  throwIfLibraryConnectionChanged(startedGeneration, startedDuringDisconnect);
   const url = signedBlobUrl(target.connection, target.path);
   if (!url) throw new CloudStorageError('The library did not return a preview address.');
   return url;

@@ -132,6 +132,17 @@ describe('shared library setup', () => {
     resolveSignOut();
     await disconnect;
   });
+  it('reports a signed-out state when Microsoft sign-out fails after the local disconnect', async () => {
+    trustLibrarySettings(settings);
+    http.mockResolvedValueOnce(json({ assets: [], usedBytes: 0, limitBytes: 100 }));
+    await connectLibrary(settings, false);
+    vi.mocked(signOutMicrosoft).mockRejectedValueOnce(new Error('sign-out failed'));
+
+    await expect(disconnectLibrary()).rejects.toMatchObject({
+      name: 'CloudStorageError', code: 'signed-out',
+    });
+    expect(readLibraryConnection()).toBeNull();
+  });
   it('does not request a Microsoft token for setup details the user has not trusted', async () => {
     await expect(connectLibrary(settings, false)).rejects.toThrow(/Review and trust/);
     expect(signInMicrosoft).not.toHaveBeenCalled();
@@ -230,6 +241,7 @@ describe('shared catalog navigation and transfer', () => {
     expect(await (await downloadLibraryFile(connection, file.path)).text()).toBe('video');
     expect(http.mock.calls).toHaveLength(4);
     expect(http.mock.calls[2][1]).toMatchObject({ method: 'POST' });
+    expect(String(http.mock.calls[3][0])).toContain('purpose=full');
   });
   it('rejects a grant response that finishes after the library disconnect generation changes', async () => {
     http.mockResolvedValueOnce(json({ assets: [asset] }));
@@ -241,6 +253,18 @@ describe('shared catalog navigation and transfer', () => {
     await disconnectLibrary();
     resolveGrant(json(grant));
     await expect(pending).rejects.toThrow(/connection changed/);
+  });
+  it('rejects a cached preview result if disconnect starts before it resolves', async () => {
+    http.mockResolvedValueOnce(json({ assets: [asset] })).mockResolvedValueOnce(json(grant));
+    const file = (await listLibrary(connection, { delimiter: null })).files[0];
+    await signedLibraryUrl(connection, file.path);
+
+    const pending = signedLibraryUrl(connection, file.path);
+    const disconnect = disconnectLibrary();
+
+    await expect(pending).rejects.toThrow(/connection changed/);
+    await disconnect;
+    expect(http).toHaveBeenCalledTimes(2);
   });
   it('rejects a grant started while disconnect sign-out is pending', async () => {
     http.mockResolvedValueOnce(json({ assets: [asset] }));

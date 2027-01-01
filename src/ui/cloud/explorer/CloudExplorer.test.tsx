@@ -162,6 +162,7 @@ function installCloudHistory(state: unknown = null, deferFrames = false) {
 }
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(restoreBrowseConnection).mockResolvedValue(null);
   vi.mocked(afterClosing).mockImplementation(async () => {});
   harness.slots = [];
   harness.effects = [];
@@ -333,7 +334,7 @@ it('loads earlier continuation pages until the returning video position is avail
   installCloudHistory({
     rfCloudBrowse: {
       target: source.containerUrl, prefix: 'Reels/', scope: 'folder', query: '', kind: 'all',
-      range: null, readState: null, anchorPath: target.path, scrollY: 640,
+      range: null, readState: null, anchorPath: target.path, scrollY: 640, loadedPages: 2,
     },
   });
   vi.mocked(listCloudFiles)
@@ -519,6 +520,47 @@ it('captures the current browse view and scroll before closing after a project t
 
   expect(browser.state()).toMatchObject({
     rfCloudBrowse: { query: 'later clips', anchorPath: file.path, scrollY: 128 },
+  });
+});
+
+it('saves the complete latest browse view when a project fetch finishes', async () => {
+  const from = { ...file, path: 'Reels/start.mp4', name: 'start.mp4' };
+  const latest = { ...file, path: 'latest.png', name: 'latest.png', contentType: 'image/png' };
+  const browser = installCloudHistory({
+    rfCloudBrowse: {
+      target: source.containerUrl, prefix: 'Reels/', scope: 'folder', query: '', kind: 'all',
+      range: null, readState: null, anchorPath: from.path, scrollY: 200, loadedPages: 1,
+    },
+  });
+  vi.mocked(listCloudFiles)
+    .mockResolvedValueOnce({ files: [from], folders: [], nextMarker: null, prefix: 'Reels/' })
+    .mockResolvedValueOnce({ files: [latest], folders: [], nextMarker: null, prefix: '' });
+  let finishFetch!: (value: Awaited<ReturnType<typeof fetchAsFiles>>) => void;
+  vi.mocked(fetchAsFiles).mockReturnValueOnce(
+    new Promise((resolve) => { finishFetch = resolve; }),
+  );
+  render();
+  await settle();
+  find((node) => node.props.entry?.path === from.path).onToggle!(from.path);
+  render();
+  button('Start project')!.props.onClick!();
+
+  find((node) => node.props['aria-label'] === 'Up one folder').onClick!();
+  render();
+  await settle();
+  find((node) => node.props['aria-label'] === 'Search this folder').onChange!({ target: { value: 'latest' } });
+  render();
+  button('Photos')!.props.onClick!();
+  render();
+  browser.setScroll(777);
+  finishFetch({ files: [new File(['video'], from.name)], missing: [] });
+  await settle();
+
+  expect(browser.state()).toMatchObject({
+    rfCloudBrowse: {
+      target: source.containerUrl, prefix: '', scope: 'folder', query: 'latest', kind: 'image',
+      anchorPath: latest.path, scrollY: 777, loadedPages: 1,
+    },
   });
 });
 

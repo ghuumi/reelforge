@@ -58,14 +58,18 @@ interface Props {
   onClick?: () => void;
   onError?: (event: { currentTarget: HTMLMediaElement }) => void;
   onLoadedMetadata?: (event: { currentTarget: HTMLMediaElement }) => void;
+  onTimeUpdate?: (event: { currentTarget: HTMLMediaElement }) => void;
+  onSeeking?: (event: { currentTarget: HTMLMediaElement }) => void;
   onPlay?: () => void;
-  onPause?: () => void;
+  onPause?: (event: { currentTarget: HTMLMediaElement }) => void;
   src?: string;
   ref?: { current: unknown };
 }
 let nodes: ReactElement<Props>[];
+let renderedFile = file;
 
-function render() {
+function render(nextFile = renderedFile) {
+  renderedFile = nextFile;
   harness.cursor = 0;
   harness.dirty = false;
   nodes = [];
@@ -75,7 +79,7 @@ function render() {
       visit(child.props.children);
     }
   });
-  visit(Preview({ connection, file, name: file.name }));
+  visit(Preview({ connection, file: renderedFile, name: renderedFile.name }));
 }
 
 async function settle() {
@@ -90,9 +94,11 @@ beforeEach(() => {
   harness.cursor = 0;
   harness.effects = [];
   harness.cleanups = [];
+  renderedFile = file;
   vi.clearAllMocks();
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -104,11 +110,18 @@ it('retries expired preview grants, retains position/resume intent, keeps retry 
   render();
   await settle();
 
-  const media = {
-    currentTime: 42, paused: false, ended: false,
+  const mediaState = {
+    currentTime: 42, paused: false, ended: false, error: null as MediaError | null,
     play: vi.fn(async () => {}),
-  } as unknown as HTMLMediaElement;
+  };
+  const media = mediaState as unknown as HTMLMediaElement;
   const video = nodes.find((node) => node.type === 'video');
+  video?.props.onPlay?.();
+  video?.props.onTimeUpdate?.({ currentTarget: media });
+  mediaState.paused = true;
+  mediaState.error = {} as MediaError;
+  video?.props.onPause?.({ currentTarget: media });
+  mediaState.currentTime = 0;
   video?.props.onError?.({ currentTarget: media });
   render();
 
@@ -147,6 +160,64 @@ it('retries expired preview grants, retains position/resume intent, keeps retry 
   harness.cleanups.forEach((cleanup) => cleanup());
   expect(pendingSignal?.aborted).toBe(true);
   expect(vi.mocked(previewCloudUrl)).toHaveBeenCalledTimes(4);
+  expect(vi.mocked(previewCloudUrl).mock.calls.slice(1).every((call) => call[3] === true)).toBe(true);
+});
+
+it('clears playback failure and replaces an old blob URL when a fallback download is retried', async () => {
+  const create = vi.spyOn(URL, 'createObjectURL')
+    .mockReturnValueOnce('blob:first-preview')
+    .mockReturnValueOnce('blob:second-preview');
+  const revoke = vi.spyOn(URL, 'revokeObjectURL');
+  vi.mocked(previewCloudUrl)
+    .mockRejectedValueOnce(new Error('initial grant failed'))
+    .mockRejectedValueOnce(new Error('renewal failed'));
+  vi.mocked(downloadCloudFile)
+    .mockResolvedValueOnce(new Blob(['first']))
+    .mockResolvedValueOnce(new Blob(['second']));
+
+  render();
+  await settle();
+  nodes.find((node) => node.type === 'button'
+    && Children.toArray(node.props.children).includes('Load preview'))?.props.onClick?.();
+  await settle();
+  const firstVideo = nodes.find((node) => node.type === 'video');
+  expect(firstVideo?.props.src).toBe('blob:first-preview');
+  firstVideo?.props.onError?.({
+    currentTarget: { currentTime: 12, paused: false, ended: false } as HTMLMediaElement,
+  });
+  render();
+  nodes.find((node) => node.type === 'button'
+    && Children.toArray(node.props.children).includes('Refresh preview'))?.props.onClick?.();
+  await settle();
+
+  nodes.find((node) => node.type === 'button'
+    && Children.toArray(node.props.children).includes('Load preview'))?.props.onClick?.();
+  await settle();
+
+  expect(nodes.find((node) => node.type === 'video')?.props.src).toBe('blob:second-preview');
+  expect(revoke).toHaveBeenCalledWith('blob:first-preview');
+  expect(create).toHaveBeenCalledTimes(2);
+});
+
+it('offers a grant refresh after an initial address error even for files too large to load', async () => {
+  const largeFile = { ...file, size: 101 * 1024 * 1024 };
+  vi.mocked(previewCloudUrl)
+    .mockRejectedValueOnce(new Error('temporary grant failure'))
+    .mockResolvedValueOnce('https://shared.blob.core.windows.net/library/clip.mp4?sig=renewed');
+
+  render(largeFile);
+  await settle();
+
+  expect(nodes.find((node) => node.type === 'button'
+    && Children.toArray(node.props.children).includes('Load preview'))).toBeUndefined();
+  const refresh = nodes.find((node) => node.type === 'button'
+    && Children.toArray(node.props.children).includes('Refresh preview'));
+  expect(refresh).toBeDefined();
+  refresh?.props.onClick?.();
+  await settle();
+
+  expect(nodes.find((node) => node.type === 'video')?.props.src).toContain('sig=renewed');
+  expect(vi.mocked(previewCloudUrl).mock.calls[1]?.[3]).toBe(true);
 });
 
 it('loads a local preview after refreshing a broken grant fails', async () => {

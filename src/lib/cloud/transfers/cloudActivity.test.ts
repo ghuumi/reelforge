@@ -64,6 +64,24 @@ it('treats a new shared-library asset version as unread without changing direct 
   expect(cloudActivityKey(library, file)).not.toBe(key);
 });
 
+it('migrates versionless shared-library activity once so replacements remain unread', () => {
+  const library = {
+    provider: 'streamstudio-library', tenantId: 'tenant', clientId: 'client',
+    serviceAddress: 'https://library.example.test/', remembered: true,
+  } as const;
+  const legacyKey = cloudActivityKey(library, file);
+  recordCloudActivity(legacyKey, 'downloadedAt');
+  recordCloudActivity(legacyKey, 'projectCreatedAt');
+
+  const firstKey = cloudActivityKey(library, { ...file, assetVersion: 1 });
+  const migrated = readCloudActivity(firstKey);
+  expect(migrated).toMatchObject({
+    readState: 'read', downloadedAt: expect.any(Number), projectCreatedAt: expect.any(Number),
+  });
+  expect(localStorage.getItem(legacyKey)).toBeNull();
+  expect(cloudReadState(readCloudActivity(cloudActivityKey(library, { ...file, assetVersion: 2 })))).toBe('unread');
+});
+
 it('surfaces invalid or unavailable local storage instead of silently reporting success', () => {
   const key = cloudActivityKey(connection, file);
   localStorage.setItem(key, '{"downloadedAt":"wrong"}');

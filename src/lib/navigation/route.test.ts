@@ -42,7 +42,7 @@ it('pushes the camera, the cloud files and the Newsroom on top of Home', async (
   expect(location.hash).toBe('#/camera');
   openCloud();
   expect(location.hash).toBe('#/cloud');
-  expect(history.state.reelforgeCloudCanGoBack).toBe(true);
+  expect(history.state.reelforgeCanGoBack).toBe(true);
   openNewsroom();
   expect(location.hash).toBe('#/newsroom');
 });
@@ -100,15 +100,40 @@ it('still pushes a project that is opened from Home', async () => {
   expect(location.replace).not.toHaveBeenCalled();
 });
 
-it('keeps the cloud entry eligible after returning from its project', async () => {
+it('restores a cloud project return marker after reloading', async () => {
+  location.hash = '#/p/p_reload';
+  history.replaceState({ reelforgeCloudProject: true }, '');
+  const { goHome } = await load();
+
+  expect(history.state).toMatchObject({ reelforgeCanGoBack: true });
+  goHome();
+  expect(history.back).toHaveBeenCalledOnce();
+  expect(location.replace).not.toHaveBeenCalled();
+});
+
+it('restores a saved cloud return marker when forwarding from Home', async () => {
+  const { goHome } = await load();
+  location.hash = '#/cloud';
+  history.replaceState({ reelforgeCloudCanGoBack: true }, '');
+  window.dispatchEvent(new Event('hashchange'));
+
+  expect(history.state).toMatchObject({ reelforgeCanGoBack: true });
+  goHome();
+  expect(history.back).toHaveBeenCalledOnce();
+  expect(location.replace).not.toHaveBeenCalled();
+});
+
+it('returns from a project to a Home-opened cloud entry and then to Home', async () => {
   const { openCloud, openProject, goHome } = await load();
   openCloud();
+  const cloudState = history.state;
   window.dispatchEvent(new Event('hashchange'));
   openProject('p_3');
   window.dispatchEvent(new Event('hashchange'));
   goHome();
   expect(history.back).toHaveBeenCalledOnce();
 
+  history.replaceState(cloudState, '');
   location.hash = '#/cloud';
   window.dispatchEvent(new Event('hashchange'));
   goHome();
@@ -119,11 +144,11 @@ it('keeps the cloud entry eligible after returning from its project', async () =
 it('restores a directly opened cloud entry without rewinding into external history', async () => {
   location.hash = '#/cloud';
   history.replaceState({ cloudPosition: { prefix: 'folder/' } }, '');
+  const cloudState = history.state;
   const { openProject, goHome } = await load();
   openProject('p_4');
-  const cloudState = vi.mocked(history.replaceState).mock.calls.at(-2)?.[0];
   const projectState = history.state;
-  expect(cloudState.cloudPosition).toEqual({ prefix: 'folder/' });
+  expect(projectState.cloudPosition).toEqual({ prefix: 'folder/' });
   window.dispatchEvent(new Event('hashchange'));
   goHome();
   expect(history.back).toHaveBeenCalledOnce();
@@ -149,41 +174,32 @@ it('restores a directly opened cloud entry without rewinding into external histo
   expect(location.replace).toHaveBeenCalledTimes(2);
 });
 
-it('restores cloud return eligibility from its marker on reload', async () => {
-  history.replaceState({ reelforgeCloudCanGoBack: true }, '');
-  location.hash = '#/cloud';
-  const { goHome } = await load();
-  goHome();
-  expect(history.back).toHaveBeenCalledOnce();
-  expect(location.replace).not.toHaveBeenCalled();
-});
-
-it('restores a cloud marker when Forward makes that entry current', async () => {
-  location.hash = '#/';
-  const { goHome: goForwardCloudHome } = await load();
-  history.replaceState({ reelforgeCloudCanGoBack: true }, '');
-  location.hash = '#/cloud';
-  window.dispatchEvent(new Event('hashchange'));
-  goForwardCloudHome();
-  expect(history.back).toHaveBeenCalledOnce();
-  expect(location.replace).not.toHaveBeenCalled();
-});
-
-it('restores an opened-project marker after reloading the editor route', async () => {
-  location.hash = '#/p/p_cloud';
-  history.replaceState({ reelforgeCloudProject: true }, '');
-  const { goHome } = await load();
-  goHome();
-  expect(history.back).toHaveBeenCalledOnce();
-  expect(location.replace).not.toHaveBeenCalled();
-});
-
 it('falls back to Home for a directly opened project without a cloud marker', async () => {
   location.hash = '#/p/p_direct';
   const { goHome } = await load();
   goHome();
   expect(location.replace).toHaveBeenCalledWith('#/');
   expect(history.back).not.toHaveBeenCalled();
+});
+
+it('ignores repeated Back requests until route navigation settles', async () => {
+  const { openCloud, openProject, goHome } = await load();
+  openCloud();
+  const cloudState = history.state;
+  window.dispatchEvent(new Event('hashchange'));
+  openProject('p_repeat');
+  window.dispatchEvent(new Event('hashchange'));
+
+  goHome();
+  goHome();
+  expect(history.back).toHaveBeenCalledOnce();
+
+  history.replaceState(cloudState, '');
+  location.hash = '#/cloud';
+  window.dispatchEvent(new Event('popstate'));
+  goHome();
+  goHome();
+  expect(history.back).toHaveBeenCalledTimes(2);
 });
 
 it('goes Home by replacing when the screen was opened directly', async () => {

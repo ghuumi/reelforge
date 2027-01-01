@@ -125,6 +125,7 @@ export function Preview({ connection, file, name }: PreviewProps) {
   const load = async () => {
     const controller = new AbortController();
     abort.current = controller;
+    if (loaded) URL.revokeObjectURL(loaded);
     failedMedia.current = false;
     setFailed(false);
     setAddressFailed(false);
@@ -154,8 +155,15 @@ export function Preview({ connection, file, name }: PreviewProps) {
     }
   };
 
+  const rememberPosition = (element: HTMLMediaElement, afterFailure = false) => {
+    if (Number.isFinite(element.currentTime)
+      && (!afterFailure || element.currentTime > 0 || element.ended || position.current === 0)) {
+      position.current = element.currentTime;
+    }
+  };
+
   const broken = (element?: HTMLMediaElement) => {
-    if (element && Number.isFinite(element.currentTime)) position.current = element.currentTime;
+    if (element) rememberPosition(element, true);
     if (element && !element.paused) playing.current = true;
     failedMedia.current = true;
     setFailed(true);
@@ -170,9 +178,8 @@ export function Preview({ connection, file, name }: PreviewProps) {
 
   const refreshPreview = async () => {
     if (connection.provider !== 'streamstudio-library') return;
-    if (media.current) {
-      position.current = Number.isFinite(media.current.currentTime) ? media.current.currentTime : position.current;
-    }
+    if (media.current) rememberPosition(media.current);
+    previewAbort.current?.abort();
     const controller = new AbortController();
     previewAbort.current = controller;
     setFailed(false);
@@ -216,8 +223,15 @@ export function Preview({ connection, file, name }: PreviewProps) {
         {kind === 'video' && (
           <video ref={(element) => { media.current = element; }} src={url} controls playsInline preload="metadata" aria-label={name}
             onLoadedMetadata={(event) => restorePosition(event.currentTarget)}
+            onTimeUpdate={(event) => rememberPosition(event.currentTarget)}
+            onSeeking={(event) => rememberPosition(event.currentTarget)}
             onPlay={() => { if (!failedMedia.current) playing.current = true; }}
-            onPause={() => { if (!failedMedia.current) playing.current = false; }}
+            onPause={(event) => {
+              if (!event.currentTarget.error) {
+                rememberPosition(event.currentTarget);
+                if (!failedMedia.current) playing.current = false;
+              }
+            }}
             onError={(event) => broken(event.currentTarget)} />
         )}
         {kind === 'audio' && (
@@ -225,8 +239,15 @@ export function Preview({ connection, file, name }: PreviewProps) {
             <Music size={36} aria-hidden />
             <audio ref={(element) => { media.current = element; }} src={url} controls preload="metadata" aria-label={name}
               onLoadedMetadata={(event) => restorePosition(event.currentTarget)}
+              onTimeUpdate={(event) => rememberPosition(event.currentTarget)}
+              onSeeking={(event) => rememberPosition(event.currentTarget)}
               onPlay={() => { if (!failedMedia.current) playing.current = true; }}
-              onPause={() => { if (!failedMedia.current) playing.current = false; }}
+              onPause={(event) => {
+                if (!event.currentTarget.error) {
+                  rememberPosition(event.currentTarget);
+                  if (!failedMedia.current) playing.current = false;
+                }
+              }}
               onError={(event) => broken(event.currentTarget)} />
           </>
         )}
@@ -235,6 +256,8 @@ export function Preview({ connection, file, name }: PreviewProps) {
   }
 
   const canLoad = preview === null && kind !== 'other' && file.size <= PREVIEW_LIMIT;
+  const canRefresh = connection.provider === 'streamstudio-library'
+    && (failed || addressFailed || (preview === null && problem !== null));
   return (
     <div className="cx-preview empty">
       <Icon size={36} aria-hidden />
@@ -254,7 +277,7 @@ export function Preview({ connection, file, name }: PreviewProps) {
               : 'Too large to preview here. Download it to watch.'}
         </p>
       )}
-      {(failed || addressFailed) && connection.provider === 'streamstudio-library' && (
+      {canRefresh && (
         <button className="secondary-btn" onClick={() => void refreshPreview()}>Refresh preview</button>
       )}
       {problem && <p className="error-text" role="alert">{problem}</p>}

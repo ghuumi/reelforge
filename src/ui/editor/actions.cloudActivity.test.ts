@@ -17,8 +17,8 @@ vi.mock('../../lib/db', () => ({
 vi.mock('../../lib/media', () => ({ importFiles: vi.fn() }));
 vi.mock('../../lib/platform/device', () => ({ acquireWakeLock: vi.fn(), primeKeyboard: vi.fn() }));
 vi.mock('../../lib/platform/haptics', () => ({ haptic: vi.fn() }));
-vi.mock('../../lib/navigation/route', () => ({ openProject: vi.fn() }));
 vi.mock('../../lib/navigation/back', () => ({ afterClosing: vi.fn(async () => {}) }));
+vi.mock('../../lib/navigation/route', () => ({ openProject: vi.fn() }));
 vi.mock('../shared/dialog', () => ({ promptDialog: vi.fn() }));
 vi.mock('../library/folders', () => ({ chooseLibraryFolder: vi.fn(async () => ({ folderId: null })) }));
 
@@ -33,6 +33,7 @@ const asset: MediaAsset = {
 beforeEach(() => {
   vi.useFakeTimers();
   vi.clearAllMocks();
+  vi.mocked(afterClosing).mockResolvedValue();
   const values = new Map<string, string>();
   vi.stubGlobal('localStorage', {
     getItem: (key: string) => values.get(key) ?? null,
