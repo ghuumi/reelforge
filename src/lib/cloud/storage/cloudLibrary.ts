@@ -54,6 +54,8 @@ interface Listing { assets: LibraryAsset[]; usedBytes: number; limitBytes: numbe
 let current: LibraryConnection | null = null;
 let generation = 0;
 let disconnecting = false;
+let removalPending = false;
+let disconnectOperation: Promise<void> | null = null;
 let restoring: Promise<LibraryConnection | null> | null = null;
 const assets = new Map<string, LibraryAsset>();
 const grants = new Map<string, { connection: AzureSasConnection; path: string; expiresAt: number; asset: LibraryAsset }>();
@@ -134,9 +136,10 @@ const identitySettings = (settings: LibrarySettings) => ({
   audience: 'library' as const,
 });
 export const readLibraryConnection = () => current;
+export const isLibraryRemovalPending = () => removalPending;
 
 export function restoreLibraryConnection(): Promise<LibraryConnection | null> {
-  if (disconnecting) return Promise.resolve(null);
+  if (disconnecting || removalPending) return Promise.resolve(null);
   if (current || !supportsMicrosoftStorage()) return Promise.resolve(current);
   if (restoring) return restoring;
   const started = generation;
@@ -162,6 +165,7 @@ export function restoreLibraryConnection(): Promise<LibraryConnection | null> {
 }
 
 export async function connectLibrary(settings: LibrarySettings, staySignedIn: boolean, signal?: AbortSignal): Promise<LibraryConnection> {
+  if (disconnecting || removalPending) throw new CloudStorageError('Remove the previous Microsoft sign-in before connecting again.');
   const checked = validateSettings(settings);
   if (!isLibrarySettingsTrusted(checked)) {
     throw new CloudStorageError('Review and trust this exact library server before signing in with Microsoft.');
@@ -191,18 +195,27 @@ export async function connectLibrary(settings: LibrarySettings, staySignedIn: bo
   }
 }
 
-export async function disconnectLibrary(): Promise<void> {
+export function disconnectLibrary(): Promise<void> {
+  if (disconnectOperation) return disconnectOperation;
   generation++;
   disconnecting = true;
   current = null;
   assets.clear();
   grants.clear();
   notifyCloudConnectionChanged();
-  try {
-    await signOutMicrosoft();
-  } finally {
-    disconnecting = false;
-  }
+  disconnectOperation = (async () => {
+    try {
+      await signOutMicrosoft();
+      removalPending = false;
+    } catch (error) {
+      removalPending = true;
+      throw error;
+    } finally {
+      disconnecting = false;
+      disconnectOperation = null;
+    }
+  })();
+  return disconnectOperation;
 }
 
 async function broker<T>(connection: LibraryConnection, path: string, method: string, body?: unknown, signal?: AbortSignal): Promise<T> {

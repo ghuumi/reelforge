@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   connectLibrary, disconnectLibrary, hashLibraryBlob, listLibrary, parseLibraryGrant, parseLibrarySetup,
   readLibraryConnection, restoreLibraryConnection, uploadLibraryReel, downloadLibraryFile, signedLibraryUrl,
-  isLibrarySettingsTrusted, trustLibrarySettings,
+  isLibraryRemovalPending, isLibrarySettingsTrusted, trustLibrarySettings,
   type LibraryAsset, type LibraryConnection,
 } from './cloudLibrary';
 import { microsoftStorageHeaders, restoreMicrosoftSession, signInMicrosoft, signOutMicrosoft, supportsMicrosoftStorage } from '../authentication/azureIdentity';
@@ -59,6 +59,17 @@ beforeEach(async () => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('shared library setup', () => {
+  it('keeps a failed sign-out disconnected and permits retry before reconnecting', async () => {
+    vi.mocked(signOutMicrosoft).mockRejectedValueOnce(new Error('Removal failed'));
+    await expect(disconnectLibrary()).rejects.toThrow('Removal failed');
+    expect(isLibraryRemovalPending()).toBe(true);
+    expect(readLibraryConnection()).toBeNull();
+    expect(await restoreLibraryConnection()).toBeNull();
+    expect(restoreMicrosoftSession).not.toHaveBeenCalled();
+    await expect(connectLibrary(settings, true)).rejects.toThrow(/Remove the previous/);
+    await disconnectLibrary();
+    expect(isLibraryRemovalPending()).toBe(false);
+  });
   it('reads the same base64url, padded and older labelled setup formats as StreamStudio', () => {
     const payload = { version: 1, ...settings };
     expect(parseLibrarySetup(`Setup:\n${code(payload)}\nCopy this code`)).toEqual(settings);
@@ -127,10 +138,14 @@ describe('shared library setup', () => {
     vi.mocked(signOutMicrosoft).mockImplementationOnce(() => new Promise<void>((resolve) => { resolveSignOut = resolve; }));
     vi.mocked(restoreMicrosoftSession).mockClear();
     const disconnect = disconnectLibrary();
+    const anotherDisconnect = disconnectLibrary();
+    expect(anotherDisconnect).toBe(disconnect);
+    await expect(connectLibrary(settings, true)).rejects.toThrow(/Remove the previous/);
     await expect(restoreLibraryConnection()).resolves.toBeNull();
     expect(restoreMicrosoftSession).not.toHaveBeenCalled();
     resolveSignOut();
     await disconnect;
+    expect(signOutMicrosoft).toHaveBeenCalledOnce();
   });
   it('does not request a Microsoft token for setup details the user has not trusted', async () => {
     await expect(connectLibrary(settings, false)).rejects.toThrow(/Review and trust/);
