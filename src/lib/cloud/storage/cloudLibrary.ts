@@ -21,6 +21,7 @@ const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const HASH_CHUNK = 3 * 1024 * 1024;
 const MAX_FILE = 64 * 1024 ** 3;
 const GRANT_EXPIRY_BUFFER = 30 * 1000;
+const REMOVAL_PENDING_KEY = 'rf-shared-library-removal-pending';
 
 export interface LibrarySettings {
   tenantId: string;
@@ -54,6 +55,8 @@ interface Listing { assets: LibraryAsset[]; usedBytes: number; limitBytes: numbe
 let current: LibraryConnection | null = null;
 let generation = 0;
 let disconnecting = false;
+let removalPending = false;
+let disconnectOperation: Promise<void> | null = null;
 let restoring: Promise<LibraryConnection | null> | null = null;
 const assets = new Map<string, LibraryAsset>();
 const grants = new Map<string, { connection: AzureSasConnection; path: string; expiresAt: number; asset: LibraryAsset }>();
@@ -134,9 +137,14 @@ const identitySettings = (settings: LibrarySettings) => ({
   audience: 'library' as const,
 });
 export const readLibraryConnection = () => current;
+export const isLibraryRemovalPending = () => {
+  if (removalPending) return true;
+  try { return localStorage.getItem(REMOVAL_PENDING_KEY) !== null; }
+  catch { return supportsMicrosoftStorage(); }
+};
 
 export function restoreLibraryConnection(): Promise<LibraryConnection | null> {
-  if (disconnecting) return Promise.resolve(null);
+  if (disconnecting || isLibraryRemovalPending()) return Promise.resolve(null);
   if (current || !supportsMicrosoftStorage()) return Promise.resolve(current);
   if (restoring) return restoring;
   const started = generation;
@@ -162,6 +170,7 @@ export function restoreLibraryConnection(): Promise<LibraryConnection | null> {
 }
 
 export async function connectLibrary(settings: LibrarySettings, staySignedIn: boolean, signal?: AbortSignal): Promise<LibraryConnection> {
+  if (disconnecting || isLibraryRemovalPending()) throw new CloudStorageError('Remove the previous Microsoft sign-in before connecting again.');
   const checked = validateSettings(settings);
   if (!isLibrarySettingsTrusted(checked)) {
     throw new CloudStorageError('Review and trust this exact library server before signing in with Microsoft.');
@@ -191,22 +200,46 @@ export async function connectLibrary(settings: LibrarySettings, staySignedIn: bo
   }
 }
 
-export async function disconnectLibrary(): Promise<void> {
+export function disconnectLibrary(): Promise<void> {
+  if (disconnectOperation) return disconnectOperation;
   generation++;
   disconnecting = true;
   current = null;
   assets.clear();
   grants.clear();
-  notifyCloudConnectionChanged();
+  removalPending = true;
+  let intentStored = false;
   try {
-    await signOutMicrosoft();
-  } catch (error) {
-    throw new CloudStorageError('This device disconnected from the library, but Microsoft sign-out did not finish. Try signing in again if needed.', {
-      code: 'signed-out', cause: error,
-    });
-  } finally {
-    disconnecting = false;
+    localStorage.setItem(REMOVAL_PENDING_KEY, '1');
+    intentStored = true;
+  } catch {
+    // Still attempt native removal when browser storage is unavailable.
   }
+  notifyCloudConnectionChanged();
+  disconnectOperation = (async () => {
+    let signedOut = false;
+    try {
+      await signOutMicrosoft();
+      signedOut = true;
+      if (!intentStored) throw new Error('Browser storage is unavailable.');
+      localStorage.removeItem(REMOVAL_PENDING_KEY);
+      removalPending = false;
+    } catch (error) {
+      removalPending = true;
+      if (signedOut) throw new CloudStorageError('The sign-in was removed, but the disconnect request could not be saved. Allow device storage and try again.', { cause: error });
+      if (!intentStored) throw new CloudStorageError('Could not remove the saved sign-in or save the disconnect request. Allow device storage and try disconnecting again.', { cause: error });
+      throw error instanceof CloudStorageError ? error : new CloudStorageError(
+        error instanceof Error && error.message
+          ? error.message
+          : 'Microsoft sign-out did not finish. The library is disconnected; retry removing the saved sign-in.',
+        { code: 'signed-out', cause: error },
+      );
+    } finally {
+      disconnecting = false;
+      disconnectOperation = null;
+    }
+  })();
+  return disconnectOperation;
 }
 
 async function broker<T>(connection: LibraryConnection, path: string, method: string, body?: unknown, signal?: AbortSignal): Promise<T> {

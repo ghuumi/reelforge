@@ -5,7 +5,7 @@ import { isAbortError } from '../../../lib/shared/abort';
 import { supportsMicrosoftStorage } from '../../../lib/cloud/authentication/azureIdentity';
 import { selectCloudBrowseSource } from '../../../lib/cloud/authentication/cloudAccess';
 import {
-  connectLibrary, disconnectLibrary, isLibrarySettingsTrusted, parseLibrarySetup, readLibraryConnection,
+  connectLibrary, disconnectLibrary, isLibraryRemovalPending, isLibrarySettingsTrusted, parseLibrarySetup, readLibraryConnection,
   readLibrarySettings, restoreLibraryConnection, trustLibrarySettings, uploadLibraryReel, type LibraryConnection,
 } from '../../../lib/cloud/storage/cloudLibrary';
 import { readCloudConnection } from '../../../lib/cloud/storage/cloudStorage';
@@ -24,6 +24,7 @@ export function StorageAccountSheet({ onClose, onBrowse }: Props) {
   const quick = experimental.LibraryConnect;
   const [legacy, setLegacy] = useState(false);
   const [connection, setConnection] = useState<LibraryConnection | null>(readLibraryConnection);
+  const [removalPending, setRemovalPending] = useState(isLibraryRemovalPending);
   const [setup, setSetup] = useState('');
   const [saved, setSaved] = useState(readLibrarySettings);
   const [different, setDifferent] = useState(false);
@@ -111,6 +112,17 @@ export function StorageAccountSheet({ onClose, onBrowse }: Props) {
     }).catch((caught: unknown) => setError(errorMessage(caught, 'Could not choose videos. Try again.')));
   };
 
+  const disconnect = () => void run('Disconnecting...', async () => {
+    try { await disconnectLibrary(); }
+    finally {
+      if (alive.current) {
+        setConnection(null);
+        setResults([]);
+        setRemovalPending(isLibraryRemovalPending());
+      }
+    }
+  });
+
   if (legacy) return <DirectStorageAccountSheet onClose={() => setLegacy(false)} onBrowse={onBrowse && (() => {
     selectCloudBrowseSource('direct');
     onBrowse();
@@ -136,10 +148,10 @@ export function StorageAccountSheet({ onClose, onBrowse }: Props) {
         <button className="secondary-btn block" disabled={!!busy} onClick={upload}><CloudUpload size={20} aria-hidden />Upload videos to Reels</button>
         <p className="note">MP4 videos only, matching the StreamStudio library format. Export other formats as MP4 in Reelly? first.</p>
         {results.length > 0 && <div className="upload-results" role="status"><b>Saved in Reels</b>{results.map((name, i) => <p key={`${i}-${name}`}>{name}</p>)}</div>}
-        <button className="text-btn danger" disabled={!!busy} onClick={() => void run('Disconnecting...', async () => {
-          try { await disconnectLibrary(); }
-          finally { if (alive.current) { setConnection(null); setResults([]); } }
-        })}><Unplug size={18} aria-hidden />Disconnect library</button>
+        <button className="text-btn danger" disabled={!!busy} onClick={disconnect}><Unplug size={18} aria-hidden />Disconnect library</button>
+      </> : removalPending ? <>
+        <p className="note">The library is disconnected, but the saved Microsoft sign-in could not be removed from this device.</p>
+        <button className="text-btn danger" disabled={!!busy} onClick={disconnect}><Unplug size={18} aria-hidden />Retry removing sign-in</button>
       </> : <form className="storage-connect" onSubmit={connect}>
         <p className="note">{quick
           ? "Paste or scan the setup code from Stream Studio's Cloud library page (Use this library in Reelly?), or enter the library address. Then sign in with the same Microsoft owner account."
@@ -175,7 +187,8 @@ export function StorageAccountSheet({ onClose, onBrowse }: Props) {
       <details className="storage-advanced" open={!!direct}>
         <summary>Direct Azure connection (legacy)</summary>
         <p className="note">Use a container SAS URL or Azure Storage Microsoft sign-in. Existing folders and cloud backups keep their original behavior. A direct connection is separate from the shared catalog.</p>
-        <button className="secondary-btn block" disabled={!!busy} onClick={() => setLegacy(true)}>
+        {removalPending && <p className="note">Remove the saved sign-in before changing the direct connection.</p>}
+        <button className="secondary-btn block" disabled={!!busy || removalPending} onClick={() => setLegacy(true)}>
           {direct ? 'Manage direct Azure connection' : 'Connect directly to Azure'}
         </button>
         {direct && onBrowse && <button className="secondary-btn block" disabled={!!busy} onClick={() => {

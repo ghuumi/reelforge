@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   connectLibrary, disconnectLibrary, hashLibraryBlob, listLibrary, parseLibraryGrant, parseLibrarySetup,
   readLibraryConnection, restoreLibraryConnection, uploadLibraryReel, downloadLibraryFile, signedLibraryUrl,
-  isLibrarySettingsTrusted, trustLibrarySettings,
+  isLibraryRemovalPending, isLibrarySettingsTrusted, trustLibrarySettings,
   type LibraryAsset, type LibraryConnection,
 } from './cloudLibrary';
 import { microsoftStorageHeaders, restoreMicrosoftSession, signInMicrosoft, signOutMicrosoft, supportsMicrosoftStorage } from '../authentication/azureIdentity';
@@ -59,6 +59,69 @@ beforeEach(async () => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('shared library setup', () => {
+  it('keeps a failed sign-out disconnected and permits retry before reconnecting', async () => {
+    vi.mocked(signOutMicrosoft).mockRejectedValueOnce(new Error('Removal failed'));
+    await expect(disconnectLibrary()).rejects.toThrow('Removal failed');
+    expect(isLibraryRemovalPending()).toBe(true);
+    expect(readLibraryConnection()).toBeNull();
+    expect(await restoreLibraryConnection()).toBeNull();
+    expect(restoreMicrosoftSession).not.toHaveBeenCalled();
+    await expect(connectLibrary(settings, true)).rejects.toThrow(/Remove the previous/);
+    await disconnectLibrary();
+    expect(isLibraryRemovalPending()).toBe(false);
+  });
+  it('retains the disconnect request across a module restart until removal succeeds', async () => {
+    let rejectSignOut!: (error: Error) => void;
+    vi.mocked(signOutMicrosoft).mockImplementationOnce(() => new Promise<void>((_resolve, reject) => { rejectSignOut = reject; }));
+    const disconnect = disconnectLibrary();
+    expect(stored.get('rf-shared-library-removal-pending')).toBe('1');
+    rejectSignOut(new Error('Removal failed'));
+    await expect(disconnect).rejects.toThrow('Removal failed');
+
+    vi.resetModules();
+    const restarted = await import('./cloudLibrary');
+    expect(restarted.isLibraryRemovalPending()).toBe(true);
+    await expect(restarted.restoreLibraryConnection()).resolves.toBeNull();
+    expect(restoreMicrosoftSession).not.toHaveBeenCalled();
+    await expect(restarted.connectLibrary(settings, true)).rejects.toThrow(/Remove the previous/);
+    await restarted.disconnectLibrary();
+    expect(restarted.isLibraryRemovalPending()).toBe(false);
+    expect(stored.has('rf-shared-library-removal-pending')).toBe(false);
+    await disconnectLibrary();
+  });
+  it('fails closed and reports storage failure when removal also fails', async () => {
+    vi.stubGlobal('localStorage', {
+      getItem: () => { throw new Error('Storage blocked'); },
+      setItem: () => { throw new Error('Storage blocked'); },
+      removeItem: () => { throw new Error('Storage blocked'); },
+    });
+    vi.mocked(signOutMicrosoft).mockRejectedValueOnce(new Error('Removal failed'));
+    await expect(disconnectLibrary()).rejects.toThrow(/save the disconnect request/);
+    expect(isLibraryRemovalPending()).toBe(true);
+    await expect(restoreLibraryConnection()).resolves.toBeNull();
+    vi.stubGlobal('localStorage', storage);
+    await disconnectLibrary();
+  });
+  it('does not restore a library when the persisted intent cannot be read after restart', async () => {
+    vi.stubGlobal('localStorage', {
+      getItem: () => { throw new Error('Storage blocked'); },
+      setItem: () => { throw new Error('Storage blocked'); },
+      removeItem: () => { throw new Error('Storage blocked'); },
+    });
+    vi.resetModules();
+    const restarted = await import('./cloudLibrary');
+    expect(restarted.isLibraryRemovalPending()).toBe(true);
+    await expect(restarted.restoreLibraryConnection()).resolves.toBeNull();
+    expect(restoreMicrosoftSession).not.toHaveBeenCalled();
+  });
+  it('retains the request when clearing the persisted intent fails', async () => {
+    vi.stubGlobal('localStorage', { ...storage, removeItem: () => { throw new Error('Storage blocked'); } });
+    await expect(disconnectLibrary()).rejects.toThrow(/sign-in was removed/);
+    expect(isLibraryRemovalPending()).toBe(true);
+    expect(stored.get('rf-shared-library-removal-pending')).toBe('1');
+    vi.stubGlobal('localStorage', storage);
+    await disconnectLibrary();
+  });
   it('reads the same base64url, padded and older labelled setup formats as StreamStudio', () => {
     const payload = { version: 1, ...settings };
     expect(parseLibrarySetup(`Setup:\n${code(payload)}\nCopy this code`)).toEqual(settings);
@@ -127,10 +190,14 @@ describe('shared library setup', () => {
     vi.mocked(signOutMicrosoft).mockImplementationOnce(() => new Promise<void>((resolve) => { resolveSignOut = resolve; }));
     vi.mocked(restoreMicrosoftSession).mockClear();
     const disconnect = disconnectLibrary();
+    const anotherDisconnect = disconnectLibrary();
+    expect(anotherDisconnect).toBe(disconnect);
+    await expect(connectLibrary(settings, true)).rejects.toThrow(/Remove the previous/);
     await expect(restoreLibraryConnection()).resolves.toBeNull();
     expect(restoreMicrosoftSession).not.toHaveBeenCalled();
     resolveSignOut();
     await disconnect;
+    expect(signOutMicrosoft).toHaveBeenCalledOnce();
   });
   it('reports a signed-out state when Microsoft sign-out fails after the local disconnect', async () => {
     trustLibrarySettings(settings);

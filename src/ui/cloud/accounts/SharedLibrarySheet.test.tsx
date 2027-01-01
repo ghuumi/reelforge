@@ -18,6 +18,7 @@ const settings = {
 const connection: LibraryConnection = { ...settings, provider: 'streamstudio-library', remembered: false };
 const harness = vi.hoisted(() => ({
   state: [] as unknown[], cursor: 0, supported: true, connection: null as LibraryConnection | null,
+  removalPending: false,
   direct: null as AzureBlobConnection | null,
   quick: null as null | { resolve: (text: string, signal?: AbortSignal) => Promise<unknown>; ScanButton: () => null },
 }));
@@ -43,12 +44,13 @@ vi.mock('../../../lib/cloud/storage/cloudStorage', async (original) => ({
 vi.mock('../../../lib/cloud/storage/cloudLibrary', async (original) => ({
   ...await original<typeof import('../../../lib/cloud/storage/cloudLibrary')>(),
   readLibraryConnection: () => harness.connection,
+  isLibraryRemovalPending: () => harness.removalPending,
   restoreLibraryConnection: vi.fn(async () => harness.connection),
   readLibrarySettings: () => null,
   isLibrarySettingsTrusted: vi.fn(() => false),
   trustLibrarySettings: vi.fn((value: unknown) => value),
   connectLibrary: vi.fn(),
-  disconnectLibrary: vi.fn(async () => { harness.connection = null; }),
+  disconnectLibrary: vi.fn(async () => { harness.connection = null; harness.removalPending = false; }),
   uploadLibraryReel: vi.fn(async () => ({ blobName: 'Reels/video.mp4', size: 5 })),
 }));
 vi.mock('../../../lib/db', () => ({ listFolders: vi.fn(async () => []) }));
@@ -92,6 +94,7 @@ beforeEach(() => {
   harness.state = [];
   harness.supported = true;
   harness.connection = null;
+  harness.removalPending = false;
   harness.direct = null;
   harness.quick = null;
   vi.mocked(isLibrarySettingsTrusted).mockReturnValue(false);
@@ -151,7 +154,10 @@ it('clears the local connection when Microsoft sign-out rejects', async () => {
   harness.connection = connection;
   vi.mocked(disconnectLibrary).mockImplementationOnce(async () => {
     harness.connection = null;
+    harness.removalPending = true;
     throw new Error('Could not remove the saved sign-in.');
+  }).mockImplementationOnce(async () => {
+    throw new Error('Still could not remove the saved sign-in.');
   });
 
   render().find('button', 'Disconnect library').onClick();
@@ -161,6 +167,22 @@ it('clears the local connection when Microsoft sign-out rejects', async () => {
     expect(render().text).not.toContain('Connected with Microsoft');
   });
   expect(disconnectLibrary).toHaveBeenCalledOnce();
+  expect(render().text).toContain('Retry removing sign-in');
+  expect(render().find('button', 'Connect directly to Azure').disabled).toBe(true);
+  harness.state = [];
+  expect(render().text).toContain('Retry removing sign-in');
+  render().find('button', 'Retry removing sign-in').onClick();
+  await vi.waitFor(() => {
+    expect(render().text).toContain('Still could not remove the saved sign-in.');
+    expect(render().text).toContain('Retry removing sign-in');
+  });
+  render().find('button', 'Retry removing sign-in').onClick();
+  await vi.waitFor(() => {
+    expect(disconnectLibrary).toHaveBeenCalledTimes(3);
+    expect(render().text).toContain('Sign in with Microsoft');
+    expect(render().text).not.toContain('Retry removing sign-in');
+    expect(render().find('button', 'Connect directly to Azure').disabled).toBe(false);
+  });
 });
 it('reuses an already trusted library without asking again', async () => {
   vi.mocked(isLibrarySettingsTrusted).mockReturnValue(true);
