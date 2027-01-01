@@ -21,6 +21,7 @@ const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const HASH_CHUNK = 3 * 1024 * 1024;
 const MAX_FILE = 64 * 1024 ** 3;
 const GRANT_EXPIRY_BUFFER = 30 * 1000;
+const REMOVAL_PENDING_KEY = 'rf-shared-library-removal-pending';
 
 export interface LibrarySettings {
   tenantId: string;
@@ -136,10 +137,14 @@ const identitySettings = (settings: LibrarySettings) => ({
   audience: 'library' as const,
 });
 export const readLibraryConnection = () => current;
-export const isLibraryRemovalPending = () => removalPending;
+export const isLibraryRemovalPending = () => {
+  if (removalPending) return true;
+  try { return localStorage.getItem(REMOVAL_PENDING_KEY) !== null; }
+  catch { return supportsMicrosoftStorage(); }
+};
 
 export function restoreLibraryConnection(): Promise<LibraryConnection | null> {
-  if (disconnecting || removalPending) return Promise.resolve(null);
+  if (disconnecting || isLibraryRemovalPending()) return Promise.resolve(null);
   if (current || !supportsMicrosoftStorage()) return Promise.resolve(current);
   if (restoring) return restoring;
   const started = generation;
@@ -165,7 +170,7 @@ export function restoreLibraryConnection(): Promise<LibraryConnection | null> {
 }
 
 export async function connectLibrary(settings: LibrarySettings, staySignedIn: boolean, signal?: AbortSignal): Promise<LibraryConnection> {
-  if (disconnecting || removalPending) throw new CloudStorageError('Remove the previous Microsoft sign-in before connecting again.');
+  if (disconnecting || isLibraryRemovalPending()) throw new CloudStorageError('Remove the previous Microsoft sign-in before connecting again.');
   const checked = validateSettings(settings);
   if (!isLibrarySettingsTrusted(checked)) {
     throw new CloudStorageError('Review and trust this exact library server before signing in with Microsoft.');
@@ -202,13 +207,27 @@ export function disconnectLibrary(): Promise<void> {
   current = null;
   assets.clear();
   grants.clear();
+  removalPending = true;
+  let intentStored = false;
+  try {
+    localStorage.setItem(REMOVAL_PENDING_KEY, '1');
+    intentStored = true;
+  } catch {
+    // Still attempt native removal when browser storage is unavailable.
+  }
   notifyCloudConnectionChanged();
   disconnectOperation = (async () => {
+    let signedOut = false;
     try {
       await signOutMicrosoft();
+      signedOut = true;
+      if (!intentStored) throw new Error('Browser storage is unavailable.');
+      localStorage.removeItem(REMOVAL_PENDING_KEY);
       removalPending = false;
     } catch (error) {
       removalPending = true;
+      if (signedOut) throw new CloudStorageError('The sign-in was removed, but the disconnect request could not be saved. Allow device storage and try again.', { cause: error });
+      if (!intentStored) throw new CloudStorageError('Could not remove the saved sign-in or save the disconnect request. Allow device storage and try disconnecting again.', { cause: error });
       throw error;
     } finally {
       disconnecting = false;
