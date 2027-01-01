@@ -31,14 +31,44 @@ let current: Route = typeof location !== 'undefined' ? parseRoute(location.hash)
 const listeners = new Set<() => void>();
 /** Whether the current screen has a previous in-app entry to return to. */
 let pushedFromHome = false;
+/** A history traversal is asynchronous; coalesce repeated requests until it settles. */
+let homeNavigationPending = false;
+let homeNavigationTimer: ReturnType<typeof setTimeout> | undefined;
+let homeNavigationHash: string | undefined;
 const cloudBackState = 'reelforgeCloudCanGoBack';
 const cloudProjectState = 'reelforgeCloudProject';
 
+function markHistoryState(key: string, value: boolean) {
+  const state = typeof history.state === 'object' && history.state !== null ? history.state : {};
+  history.replaceState({ ...state, [key]: value }, '');
+}
+
+function settleHomeNavigation() {
+  homeNavigationPending = false;
+  if (homeNavigationTimer !== undefined) clearTimeout(homeNavigationTimer);
+  homeNavigationTimer = undefined;
+  homeNavigationHash = undefined;
+}
+
+function recoverHomeNavigation() {
+  const unchanged = location.hash === homeNavigationHash;
+  settleHomeNavigation();
+  if (unchanged && parseRoute(location.hash).name !== 'home') location.replace('#/');
+}
+
 if (typeof window !== 'undefined') {
-  window.addEventListener('hashchange', () => {
+  if (current.name === 'cloud') {
+    const saved = history.state?.[cloudBackState];
+    if (typeof saved === 'boolean') pushedFromHome = saved;
+  } else if (current.name === 'editor' && history.state?.[cloudProjectState] === true) {
+    pushedFromHome = true;
+  }
+
+  const onNavigation = () => {
+    settleHomeNavigation();
     const next = parseRoute(location.hash);
     if (next.name === 'home') pushedFromHome = false;
-    else if (next.name === 'cloud' && current.name === 'editor') {
+    else if (next.name === 'cloud') {
       const saved = history.state?.[cloudBackState];
       if (typeof saved === 'boolean') pushedFromHome = saved;
     }
@@ -49,7 +79,9 @@ if (typeof window !== 'undefined') {
       current = next;
       listeners.forEach((l) => l());
     }
-  });
+  };
+  window.addEventListener('popstate', onNavigation);
+  window.addEventListener('hashchange', onNavigation);
 }
 
 /**
@@ -88,10 +120,7 @@ export function openProject(id: string, opts: { replace?: boolean } = {}) {
   if (opts.replace) location.replace(`#/p/${id}`);
   else {
     location.hash = `#/p/${id}`;
-    if (fromCloud) {
-      const state = typeof history.state === 'object' && history.state !== null ? history.state : {};
-      history.replaceState({ ...state, [cloudProjectState]: true }, '');
-    }
+    if (fromCloud) markHistoryState(cloudProjectState, true);
   }
 }
 
@@ -133,6 +162,7 @@ export function openCamera() {
 export function openCloud() {
   pushedFromHome = true;
   location.hash = '#/cloud';
+  markHistoryState(cloudBackState, true);
 }
 
 /** Opens the Newsroom. Only Reelly? Experimental has one; elsewhere the route shows Home. */
@@ -147,7 +177,12 @@ export function openNewsroom() {
  * A cloud entry restores its own marker when returning from a project.
  */
 export function goHome() {
+  if (homeNavigationPending) return;
   if (pushedFromHome) {
+    homeNavigationPending = true;
+    pushedFromHome = false;
+    homeNavigationHash = location.hash;
+    homeNavigationTimer = setTimeout(recoverHomeNavigation, 1500);
     history.back();
   } else {
     location.replace('#/');

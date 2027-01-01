@@ -12,7 +12,11 @@ beforeEach(() => {
   vi.stubGlobal('history', browser);
 });
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  window.dispatchEvent(new Event('hashchange'));
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 const load = () => import('./route');
 
@@ -38,6 +42,7 @@ it('pushes the camera, the cloud files and the Newsroom on top of Home', async (
   expect(location.hash).toBe('#/camera');
   openCloud();
   expect(location.hash).toBe('#/cloud');
+  expect(history.state.reelforgeCloudCanGoBack).toBe(true);
   openNewsroom();
   expect(location.hash).toBe('#/newsroom');
 });
@@ -144,11 +149,83 @@ it('restores a directly opened cloud entry without rewinding into external histo
   expect(location.replace).toHaveBeenCalledTimes(2);
 });
 
+it('restores cloud return eligibility from its marker on reload', async () => {
+  history.replaceState({ reelforgeCloudCanGoBack: true }, '');
+  location.hash = '#/cloud';
+  const { goHome } = await load();
+  goHome();
+  expect(history.back).toHaveBeenCalledOnce();
+  expect(location.replace).not.toHaveBeenCalled();
+});
+
+it('restores a cloud marker when Forward makes that entry current', async () => {
+  location.hash = '#/';
+  const { goHome: goForwardCloudHome } = await load();
+  history.replaceState({ reelforgeCloudCanGoBack: true }, '');
+  location.hash = '#/cloud';
+  window.dispatchEvent(new Event('hashchange'));
+  goForwardCloudHome();
+  expect(history.back).toHaveBeenCalledOnce();
+  expect(location.replace).not.toHaveBeenCalled();
+});
+
+it('restores an opened-project marker after reloading the editor route', async () => {
+  location.hash = '#/p/p_cloud';
+  history.replaceState({ reelforgeCloudProject: true }, '');
+  const { goHome } = await load();
+  goHome();
+  expect(history.back).toHaveBeenCalledOnce();
+  expect(location.replace).not.toHaveBeenCalled();
+});
+
+it('falls back to Home for a directly opened project without a cloud marker', async () => {
+  location.hash = '#/p/p_direct';
+  const { goHome } = await load();
+  goHome();
+  expect(location.replace).toHaveBeenCalledWith('#/');
+  expect(history.back).not.toHaveBeenCalled();
+});
+
 it('goes Home by replacing when the screen was opened directly', async () => {
   const { goHome } = await load();
   goHome();
   expect(location.replace).toHaveBeenCalledWith('#/');
   expect(history.back).not.toHaveBeenCalled();
+});
+
+it('ignores repeated goHome requests until the first history navigation settles', async () => {
+  const { goHome, openCloud } = await load();
+  openCloud();
+  window.dispatchEvent(new Event('hashchange'));
+  goHome();
+  goHome();
+  expect(history.back).toHaveBeenCalledOnce();
+  expect(location.replace).not.toHaveBeenCalled();
+});
+
+it('settles a history traversal to an entry with the same hash', async () => {
+  vi.useFakeTimers();
+  const { goHome, openCloud } = await load();
+  openCloud();
+  window.dispatchEvent(new Event('hashchange'));
+  goHome();
+  history.replaceState({ reelforgeCloudCanGoBack: true }, '');
+  window.dispatchEvent(new Event('popstate'));
+  vi.advanceTimersByTime(1500);
+  expect(location.replace).not.toHaveBeenCalled();
+  goHome();
+  expect(history.back).toHaveBeenCalledTimes(2);
+});
+
+it('falls back to replacing Home if history.back produces no navigation event', async () => {
+  vi.useFakeTimers();
+  const { goHome, openCloud } = await load();
+  openCloud();
+  window.dispatchEvent(new Event('hashchange'));
+  goHome();
+  vi.advanceTimersByTime(1500);
+  expect(history.back).toHaveBeenCalledOnce();
+  expect(location.replace).toHaveBeenCalledWith('#/');
 });
 
 it('stops expecting an earlier screen once Home is showing again', async () => {

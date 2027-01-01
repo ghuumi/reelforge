@@ -86,6 +86,7 @@ interface BrowsePosition {
   readState: CloudReadState | null;
   anchorPath: string | null;
   scrollY: number;
+  loadedPages?: number;
 }
 
 interface Transfer {
@@ -98,6 +99,7 @@ const PREFS_KEY = 'rf-cloud-view';
 const POSITION_STATE_KEY = 'rfCloudBrowse';
 /** Files for a project are held in memory before it opens, so a very large set is worth a warning. */
 const LARGE_PROJECT_BYTES = 1024 ** 3;
+const LEGACY_RESTORE_PAGE_LIMIT = 5;
 
 const KINDS: { id: KindFilter; label: string }[] = [
   { id: 'all', label: 'All' },
@@ -143,6 +145,8 @@ function readBrowsePosition(target: string | undefined): BrowsePosition | null {
     || !(value.readState === null || value.readState === CloudReadState.Read || value.readState === CloudReadState.Unread)
     || !(typeof value.anchorPath === 'string' || value.anchorPath === null)
     || typeof value.scrollY !== 'number' || !Number.isFinite(value.scrollY) || value.scrollY < 0
+    || (value.loadedPages !== undefined
+      && (typeof value.loadedPages !== 'number' || !Number.isSafeInteger(value.loadedPages) || value.loadedPages < 1))
   ) return null;
   const range = value.range;
   if (
@@ -179,6 +183,7 @@ function stopText(error: unknown, progress: TransferProgress | null, verb: strin
 /** Browse the shared catalog or direct container, then download or start a project from what you pick. */
 export function CloudExplorer() {
   const [conn, setConn] = useState<CloudConnection | null>(() => readBrowseConnection());
+  const [connectionRestored, setConnectionRestored] = useState(false);
   const initialPosition = useRef(readBrowsePosition(targetOf(conn))).current;
   const [prefs, setPrefs] = useState<Prefs>(readPrefs);
   const [prefix, setPrefix] = useState(initialPosition?.prefix ?? '');
@@ -212,9 +217,10 @@ export function CloudExplorer() {
   const mounted = useRef(false);
   const pendingRestore = useRef<BrowsePosition | null>(initialPosition);
   const restoreMarker = useRef<string | null>(null);
+  const loadedPages = useRef(0);
   const leavingRef = useRef(false);
-  const currentListing = useRef({ conn, entries, prefix, scope });
-  currentListing.current = { conn, entries, prefix, scope };
+  const currentListing = useRef({ conn, entries, prefix, scope, query, kind, range, readState, loadedPages: loadedPages.current });
+  currentListing.current = { conn, entries, prefix, scope, query, kind, range, readState, loadedPages: loadedPages.current };
 
   const canList = conn !== null && canBrowse(conn);
 
@@ -238,8 +244,10 @@ export function CloudExplorer() {
     mounted.current = true;
     // On a cold start the explorer can open before Android has handed back a kept sign-in.
     void restoreBrowseConnection().then((restored) => {
-      if (restored && mounted.current) {
+      if (mounted.current) {
         setConn(restored);
+      }
+      if (restored && mounted.current) {
         const saved = readBrowsePosition(targetOf(restored));
         if (saved) {
           pendingRestore.current = saved;
@@ -251,10 +259,22 @@ export function CloudExplorer() {
           setRange(saved.range);
           setReadState(saved.readState);
           setAnchorPath(saved.anchorPath);
+        } else if (initialPosition && initialPosition.target !== targetOf(restored)) {
+          pendingRestore.current = null;
+          restoreMarker.current = null;
+          setPrefix('');
+          setScope('folder');
+          setQuery('');
+          setKind('all');
+          setRange(null);
+          setReadState(CloudReadState.Unread);
+          setAnchorPath(null);
         }
       }
     }).catch((error: unknown) => {
       if (mounted.current) { setProblem(explainCloudError(error)); setStatus('error'); }
+    }).finally(() => {
+      if (mounted.current) setConnectionRestored(true);
     });
     return () => {
       mounted.current = false;
@@ -270,16 +290,18 @@ export function CloudExplorer() {
   });
 
   useEffect(() => {
-    if (!conn || !canList) return;
+    if (!connectionRestored || !conn || !canList) return;
     const abort = new AbortController();
     setStatus('loading');
     setProblem(null);
     setEntries([]);
     setNext(null);
     setLoadingMore(false);
+    loadedPages.current = 0;
     listCloudFiles(conn, { prefix, delimiter: scope === 'all' ? null : '/', signal: abort.signal })
       .then((page) => {
         if (abort.signal.aborted) return;
+        loadedPages.current = 1;
         setEntries([...page.folders, ...page.files]);
         setNext(page.nextMarker);
         setStatus('ready');
@@ -293,7 +315,7 @@ export function CloudExplorer() {
       abort.abort();
       moreAbort.current?.abort();
     };
-  }, [conn, canList, prefix, scope, reloads]);
+  }, [connectionRestored, conn, canList, prefix, scope, reloads]);
 
   useEffect(() => {
     if (firstPrefix.current) {
@@ -397,6 +419,7 @@ export function CloudExplorer() {
         signal: abort.signal,
       });
       if (abort.signal.aborted) return;
+      loadedPages.current++;
       setEntries((current) => mergeEntries(current, [...page.folders, ...page.files]));
       setNext(page.nextMarker);
     } catch (error) {
@@ -440,14 +463,16 @@ export function CloudExplorer() {
   const selectAll = () => setSelected(new Set(visibleFiles.map((f) => f.path)));
 
   useEffect(() => {
-    if (!conn || status !== 'ready' || typeof window === 'undefined') return;
+    if (!connectionRestored || !conn || status !== 'ready' || typeof window === 'undefined') return;
     if (leaving || leavingRef.current) return;
     const pending = pendingRestore.current;
     const saved = pending && pending.target === targetOf(conn) && pending.prefix === prefix && pending.scope === scope
       ? pending : null;
     if (saved?.anchorPath && next && !entries.some((entry) => entry.path === saved.anchorPath)) {
       if (loadingMore) return;
-      if (restoreMarker.current !== next) {
+      if (restoreMarker.current === next) return;
+      const maxPages = saved.loadedPages ?? LEGACY_RESTORE_PAGE_LIMIT;
+      if (loadedPages.current < maxPages) {
         restoreMarker.current = next;
         void loadMore();
         return;
@@ -467,6 +492,7 @@ export function CloudExplorer() {
       readState,
       anchorPath,
       scrollY,
+      loadedPages: loadedPages.current,
     });
     const persist = () => {
       if (leavingRef.current) return;
@@ -491,17 +517,11 @@ export function CloudExplorer() {
       window.clearTimeout(timer);
       window.cancelAnimationFrame(frame);
     };
-  }, [conn, status, prefix, scope, query, kind, range, readState, anchorPath, entries, next, loadingMore, leaving]);
+  }, [connectionRestored, conn, status, prefix, scope, query, kind, range, readState, anchorPath, entries, next, loadingMore, leaving]);
 
-  const persistReturnPosition = (nextAnchor: string | null, scrollY: number) => {
-    if (!conn) return;
-    setAnchorPath(nextAnchor);
-    saveBrowsePosition({
-      target: targetOf(conn)!,
-      prefix, scope, query, kind, range, readState,
-      anchorPath: nextAnchor,
-      scrollY,
-    });
+  const persistReturnPosition = (position: BrowsePosition) => {
+    setAnchorPath(position.anchorPath);
+    saveBrowsePosition(position);
   };
 
   /** Registers one transfer and hands back what the lib needs to run and report it. */
@@ -592,9 +612,21 @@ export function CloudExplorer() {
       // The folder's history entry and any sheet have to be gone before opening another route.
       const scrollY = currentScrollY();
       const current = currentListing.current;
-      const loaded = current.conn && targetOf(current.conn) === targetOf(conn)
-        && current.prefix === prefix && current.scope === scope ? current.entries : entries;
-      const frontier = loaded.at(-1)?.path ?? null;
+      const browsing = current.conn ? current : {
+        conn, entries, prefix, scope, query, kind, range, readState, loadedPages: loadedPages.current,
+      };
+      const returnPosition: BrowsePosition = {
+        target: targetOf(browsing.conn)!,
+        prefix: browsing.prefix,
+        scope: browsing.scope,
+        query: browsing.query,
+        kind: browsing.kind,
+        range: browsing.range,
+        readState: browsing.readState,
+        anchorPath: browsing.entries.at(-1)?.path ?? null,
+        scrollY,
+        loadedPages: browsing.loadedPages || undefined,
+      };
       leavingRef.current = true;
       setLeaving(true);
       setDetail(null);
@@ -606,7 +638,7 @@ export function CloudExplorer() {
         navigating = true;
         return;
       }
-      persistReturnPosition(frontier, scrollY);
+      persistReturnPosition(returnPosition);
       const missingPaths = new Set(missing.map((file) => file.path));
       const retained = usable.filter((file) => !missingPaths.has(file.path));
       const cloudActivityKeys = retained.map((file) => cloudActivityKey(conn, file));
@@ -716,7 +748,7 @@ export function CloudExplorer() {
         </ul>
       </>
     );
-  } else if (entries.length === 0) {
+  } else if (entries.length === 0 && !next) {
     body = (
       <div className="empty cx-empty">
         <Folder size={40} aria-hidden />

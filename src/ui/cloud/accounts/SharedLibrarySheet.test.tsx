@@ -2,7 +2,7 @@ import { Children, isValidElement, type ReactElement, type ReactNode } from 'rea
 import { beforeEach, expect, it, vi } from 'vitest';
 import { StorageAccountSheet } from './StorageAccountSheet';
 import {
-  connectLibrary, isLibrarySettingsTrusted, trustLibrarySettings, uploadLibraryReel, type LibraryConnection,
+  connectLibrary, disconnectLibrary, isLibrarySettingsTrusted, trustLibrarySettings, uploadLibraryReel, type LibraryConnection,
 } from '../../../lib/cloud/storage/cloudLibrary';
 import { Toggle } from '../../shared/common';
 import { ReelUploadButton } from '../../editor/export/ReelUploadButton';
@@ -48,6 +48,7 @@ vi.mock('../../../lib/cloud/storage/cloudLibrary', async (original) => ({
   isLibrarySettingsTrusted: vi.fn(() => false),
   trustLibrarySettings: vi.fn((value: unknown) => value),
   connectLibrary: vi.fn(),
+  disconnectLibrary: vi.fn(async () => { harness.connection = null; }),
   uploadLibraryReel: vi.fn(async () => ({ blobName: 'Reels/video.mp4', size: 5 })),
 }));
 vi.mock('../../../lib/db', () => ({ listFolders: vi.fn(async () => []) }));
@@ -145,6 +146,21 @@ it('does not sign in when the exact library server is not approved', async () =>
   await vi.waitFor(() => expect(confirmDialog).toHaveBeenCalledOnce());
   expect(trustLibrarySettings).not.toHaveBeenCalled();
   expect(connectLibrary).not.toHaveBeenCalled();
+});
+it('clears the local connection when Microsoft sign-out rejects', async () => {
+  harness.connection = connection;
+  vi.mocked(disconnectLibrary).mockImplementationOnce(async () => {
+    harness.connection = null;
+    throw new Error('Could not remove the saved sign-in.');
+  });
+
+  render().find('button', 'Disconnect library').onClick();
+
+  await vi.waitFor(() => {
+    expect(render().text).toContain('Could not remove the saved sign-in.');
+    expect(render().text).not.toContain('Connected with Microsoft');
+  });
+  expect(disconnectLibrary).toHaveBeenCalledOnce();
 });
 it('reuses an already trusted library without asking again', async () => {
   vi.mocked(isLibrarySettingsTrusted).mockReturnValue(true);

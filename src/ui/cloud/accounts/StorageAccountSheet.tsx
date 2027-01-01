@@ -137,8 +137,8 @@ export function StorageAccountSheet({ onClose, onBrowse }: Props) {
         <p className="note">MP4 videos only, matching the StreamStudio library format. Export other formats as MP4 in Reelly? first.</p>
         {results.length > 0 && <div className="upload-results" role="status"><b>Saved in Reels</b>{results.map((name, i) => <p key={`${i}-${name}`}>{name}</p>)}</div>}
         <button className="text-btn danger" disabled={!!busy} onClick={() => void run('Disconnecting...', async () => {
-          await disconnectLibrary();
-          if (alive.current) { setConnection(null); setResults([]); }
+          try { await disconnectLibrary(); }
+          finally { if (alive.current) { setConnection(null); setResults([]); } }
         })}><Unplug size={18} aria-hidden />Disconnect library</button>
       </> : <form className="storage-connect" onSubmit={connect}>
         <p className="note">{quick

@@ -2,7 +2,7 @@ import { Children, isValidElement, type ReactElement, type ReactNode } from 'rea
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { CloudFile } from '../../../lib/cloud/storage/cloudStorage';
 import type { LibraryConnection } from '../../../lib/cloud/storage/cloudLibrary';
-import { previewCloudUrl } from '../../../lib/cloud/authentication/cloudAccess';
+import { downloadCloudFile, previewCloudUrl } from '../../../lib/cloud/authentication/cloudAccess';
 import { Preview } from './CloudFileSheet';
 
 const harness = vi.hoisted(() => ({
@@ -119,6 +119,8 @@ it('retries expired preview grants, retains position/resume intent, keeps retry 
   await settle();
   expect(nodes.find((node) => node.props.role === 'alert')).toBeDefined();
   expect(nodes.find((node) => node.type === 'button'
+    && Children.toArray(node.props.children).includes('Load preview'))).toBeDefined();
+  expect(nodes.find((node) => node.type === 'button'
     && Children.toArray(node.props.children).includes('Refresh preview'))).toBeDefined();
 
   const secondRetry = nodes.find((node) => node.type === 'button'
@@ -145,4 +147,63 @@ it('retries expired preview grants, retains position/resume intent, keeps retry 
   harness.cleanups.forEach((cleanup) => cleanup());
   expect(pendingSignal?.aborted).toBe(true);
   expect(vi.mocked(previewCloudUrl)).toHaveBeenCalledTimes(4);
+});
+
+it('loads a local preview after refreshing a broken grant fails', async () => {
+  vi.mocked(previewCloudUrl)
+    .mockResolvedValueOnce('https://shared.blob.core.windows.net/library/clip.mp4?sig=expired')
+    .mockRejectedValueOnce(new Error('refresh failed'));
+  vi.mocked(downloadCloudFile).mockResolvedValue(new Blob(['video']));
+  vi.stubGlobal('URL', {
+    createObjectURL: vi.fn(() => 'blob:fallback'),
+    revokeObjectURL: vi.fn(),
+  });
+  render();
+  await settle();
+
+  const media = {
+    currentTime: 0, paused: true, ended: false,
+    play: vi.fn(async () => {}),
+  } as unknown as HTMLMediaElement;
+  nodes.find((node) => node.type === 'video')?.props.onError?.({ currentTarget: media });
+  render();
+  nodes.find((node) => node.type === 'button'
+    && Children.toArray(node.props.children).includes('Refresh preview'))?.props.onClick?.();
+  await settle();
+
+  nodes.find((node) => node.type === 'button'
+    && Children.toArray(node.props.children).includes('Load preview'))?.props.onClick?.();
+  await settle();
+
+  expect(downloadCloudFile).toHaveBeenCalledOnce();
+  expect(nodes.find((node) => node.type === 'video')?.props.src).toBe('blob:fallback');
+});
+
+it('offers a refresh retry when the initial preview address request fails', async () => {
+  vi.mocked(previewCloudUrl)
+    .mockRejectedValueOnce(new Error('address unavailable'))
+    .mockResolvedValueOnce('https://shared.blob.core.windows.net/library/clip.mp4?sig=recovered');
+  render();
+  await settle();
+
+  expect(nodes.find((node) => node.props.role === 'alert')).toBeDefined();
+  nodes.find((node) => node.type === 'button'
+    && Children.toArray(node.props.children).includes('Refresh preview'))?.props.onClick?.();
+  await settle();
+
+  expect(previewCloudUrl).toHaveBeenCalledTimes(2);
+  expect(vi.mocked(previewCloudUrl).mock.calls[1]?.[3]).toBe(true);
+  expect(nodes.find((node) => node.type === 'video')?.props.src).toContain('sig=recovered');
+});
+
+it('keeps the grant retry available after a fallback download fails', async () => {
+  vi.mocked(previewCloudUrl).mockRejectedValueOnce(new Error('address unavailable'));
+  vi.mocked(downloadCloudFile).mockRejectedValueOnce(new Error('download failed'));
+  render();
+  await settle();
+  nodes.find((node) => node.type === 'button'
+    && Children.toArray(node.props.children).includes('Load preview'))?.props.onClick?.();
+  await settle();
+  expect(nodes.find((node) => node.type === 'button'
+    && Children.toArray(node.props.children).includes('Refresh preview'))).toBeDefined();
 });

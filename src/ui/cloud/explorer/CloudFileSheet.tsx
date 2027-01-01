@@ -74,6 +74,7 @@ export function Preview({ connection, file, name }: PreviewProps) {
   const [progress, setProgress] = useState<number | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
+  const [addressFailed, setAddressFailed] = useState(false);
   const abort = useRef<AbortController | null>(null);
   const previewAbort = useRef<AbortController | null>(null);
   const media = useRef<HTMLMediaElement | null>(null);
@@ -85,6 +86,7 @@ export function Preview({ connection, file, name }: PreviewProps) {
   useEffect(() => {
     if (kind === 'other') {
       setPreview(null);
+      setAddressFailed(false);
       return;
     }
     position.current = 0;
@@ -94,12 +96,14 @@ export function Preview({ connection, file, name }: PreviewProps) {
     const controller = new AbortController();
     setPreview(undefined);
     setFailed(false);
+    setAddressFailed(false);
     setProblem(null);
     void previewCloudUrl(connection, file.path, controller.signal)
       .then((next) => { if (!controller.signal.aborted) setPreview(next); })
       .catch((error: unknown) => {
         if (!controller.signal.aborted) {
           setPreview(null);
+          setAddressFailed(connection.provider === 'streamstudio-library');
           setProblem(errorMessage(error, 'Could not load the preview address.'));
         }
       });
@@ -121,6 +125,10 @@ export function Preview({ connection, file, name }: PreviewProps) {
   const load = async () => {
     const controller = new AbortController();
     abort.current = controller;
+    failedMedia.current = false;
+    setFailed(false);
+    setAddressFailed(false);
+    setLoaded(null);
     setProblem(null);
     setProgress(0);
     try {
@@ -130,9 +138,16 @@ export function Preview({ connection, file, name }: PreviewProps) {
         signal: controller.signal,
         onProgress: ({ received, total }) => setProgress(Math.min(1, received / Math.max(1, total || file.size))),
       });
-      if (!controller.signal.aborted) setLoaded(URL.createObjectURL(blob));
+      if (!controller.signal.aborted) {
+        const next = URL.createObjectURL(blob);
+        failedMedia.current = false;
+        setFailed(false);
+        setAddressFailed(false);
+        setLoaded(next);
+      }
     } catch (e) {
       if (!controller.signal.aborted) setProblem(errorMessage(e, 'Could not load the preview.'));
+      setAddressFailed(connection.provider === 'streamstudio-library');
     } finally {
       if (abort.current === controller) abort.current = null;
       setProgress(null);
@@ -161,12 +176,16 @@ export function Preview({ connection, file, name }: PreviewProps) {
     const controller = new AbortController();
     previewAbort.current = controller;
     setFailed(false);
+    setAddressFailed(false);
     failedMedia.current = false;
     setProblem(null);
     setPreview(undefined);
     try {
       const next = await previewCloudUrl(connection, file.path, controller.signal, true);
-      if (!controller.signal.aborted) setPreview(next);
+      if (!controller.signal.aborted) {
+        setAddressFailed(false);
+        setPreview(next);
+      }
     } catch (error) {
       if (!controller.signal.aborted) {
         setPreview(null);
@@ -235,7 +254,7 @@ export function Preview({ connection, file, name }: PreviewProps) {
               : 'Too large to preview here. Download it to watch.'}
         </p>
       )}
-      {failed && connection.provider === 'streamstudio-library' && (
+      {(failed || addressFailed) && connection.provider === 'streamstudio-library' && (
         <button className="secondary-btn" onClick={() => void refreshPreview()}>Refresh preview</button>
       )}
       {problem && <p className="error-text" role="alert">{problem}</p>}
