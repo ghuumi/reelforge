@@ -5,9 +5,10 @@ import { CLOUD_STORAGE_KEY, parseAzureContainerUrl } from '../../lib/cloud/stora
 import { AUTO_BACKUP_SETTINGS_KEY } from '../../lib/backup/autoBackupSettings';
 import { INCOMPLETE_AUTO_BACKUP_KEY, LAST_BACKUP_KEY } from '../../lib/backup/backupReminder';
 import { APP_WARNING_PREFERENCE_KEY } from '../../state/appWarnings';
+import type { AndroidReleaseInfo, AndroidUpdateState } from '../../state/app';
 import { BackupSheet } from './BackupSheet';
-import { Home } from '../home/Home';
-import { SettingsSheet } from './SettingsButton';
+import { AndroidUpdateNotice, Home } from '../home/Home';
+import { AndroidUpdateRow, SettingsSheet } from './SettingsButton';
 import { LegacyBrowserHelp } from './LegacyBrowserHelp';
 
 const URL = 'https://reelforge.blob.core.windows.net/backups?se=2099-01-01T00%3A00%3A00Z&sr=c&sp=rcw&sig=test';
@@ -25,6 +26,18 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
+
+const release: AndroidReleaseInfo = {
+  versionCode: 124,
+  versionName: '1.124',
+  builtAt: '2027-01-01T12:00:00Z',
+  commit: 'a'.repeat(40),
+  size: 52_428_800,
+  sha256: 'b'.repeat(64),
+  certSha256: 'c'.repeat(64),
+  downloadUrl: 'https://github.com/ghuumi/reelforge/releases/download/android-latest/ReelForge.apk',
+  releaseUrl: 'https://github.com/ghuumi/reelforge/releases/tag/android-latest',
+};
 
 describe('home settings', () => {
   it('provides one settings entry point in the header', () => {
@@ -83,6 +96,107 @@ describe('home settings', () => {
 
     expect(html).toContain('Android permissions');
     expect(html).toContain('Open app info, then tap Permissions');
+  });
+
+  it('surfaces a newer Stable Android release on Home and in Settings', () => {
+    const update: AndroidUpdateState = {
+      supported: true,
+      status: 'available',
+      downloading: false,
+      installedVersionCode: 123,
+      installedVersionName: '1.123',
+      latestRelease: release,
+      checkedAt: Date.parse(release.builtAt),
+    };
+    const home = renderToStaticMarkup(<AndroidUpdateNotice update={update} />);
+    const settings = renderToStaticMarkup(<AndroidUpdateRow update={update} />);
+
+    expect(home).toContain('Android update available');
+    expect(home).toContain('Version 1.124 is ready');
+    expect(home).toContain('Download update');
+    expect(settings).toContain('App updates');
+    expect(settings).toContain('Version 1.124 is ready');
+  });
+
+  it('keeps a cached Android download available while refreshing the feed', () => {
+    const update: AndroidUpdateState = {
+      supported: true,
+      status: 'checking',
+      downloading: false,
+      installedVersionCode: 123,
+      installedVersionName: '1.123',
+      latestRelease: release,
+      checkedAt: Date.parse(release.builtAt),
+    };
+    const settings = renderToStaticMarkup(<AndroidUpdateRow update={update} />);
+
+    expect(settings).toContain('Version 1.124 is ready · tap to download');
+    expect(settings).not.toContain('disabled=""');
+  });
+
+  it('shows a disabled busy download on Home and in Settings', () => {
+    const update: AndroidUpdateState = {
+      supported: true,
+      status: 'checking',
+      downloading: true,
+      installedVersionCode: 123,
+      installedVersionName: '1.123',
+      latestRelease: release,
+      checkedAt: Date.parse(release.builtAt),
+    };
+    for (const html of [
+      renderToStaticMarkup(<AndroidUpdateNotice update={update} />),
+      renderToStaticMarkup(<AndroidUpdateRow update={update} />),
+    ]) {
+      expect(html).toContain('Downloading update…');
+      expect(html).toContain('disabled=""');
+      expect(html).toContain('aria-busy="true"');
+    }
+
+    const withoutRelease = renderToStaticMarkup(<AndroidUpdateRow update={{ ...update, latestRelease: null }} />);
+    expect(withoutRelease).toContain('Downloading update…');
+    expect(withoutRelease).toContain('disabled=""');
+  });
+
+  it('keeps an already validated release actionable after an offline refresh error', () => {
+    const update: AndroidUpdateState = {
+      supported: true,
+      status: 'error',
+      downloading: false,
+      installedVersionCode: 123,
+      installedVersionName: '1.123',
+      latestRelease: release,
+      checkedAt: Date.parse(release.builtAt),
+    };
+    expect(renderToStaticMarkup(<AndroidUpdateNotice update={update} />)).toContain('Android update available');
+    expect(renderToStaticMarkup(<AndroidUpdateRow update={update} />)).toContain('Version 1.124 is ready');
+  });
+
+  it('disables the Android update row while checking without a cached download', () => {
+    const update: AndroidUpdateState = {
+      supported: true,
+      status: 'checking',
+      downloading: false,
+      installedVersionCode: 123,
+      installedVersionName: '1.123',
+      latestRelease: null,
+      checkedAt: null,
+    };
+
+    expect(renderToStaticMarkup(<AndroidUpdateRow update={update} />)).toContain('disabled=""');
+  });
+
+  it('does not offer the latest Stable release to a newer installed build', () => {
+    const update: AndroidUpdateState = {
+      supported: true,
+      status: 'current',
+      downloading: false,
+      installedVersionCode: release.versionCode,
+      installedVersionName: release.versionName,
+      latestRelease: release,
+      checkedAt: Date.now(),
+    };
+    expect(renderToStaticMarkup(<AndroidUpdateNotice update={update} />)).not.toContain('Android update available');
   });
 
   it('offers Android direct cloud backup after an Azure connection exists', () => {

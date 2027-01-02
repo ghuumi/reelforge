@@ -53,7 +53,10 @@ interface NativeHttpPlugin {
 }
 
 interface NativeSystemPlugin {
+  appInfo(): Promise<{ packageName?: unknown; versionCode?: unknown; versionName?: unknown; certSha256?: unknown }>;
   openAppSettings(): Promise<void>;
+  openRelease(options: { url: string }): Promise<void>;
+  installRelease(options: NativeReleaseMetadata): Promise<void>;
   background(): Promise<void>;
   browseAssets(): Promise<{ url?: string }>;
   otherInstalls(): Promise<{ installs?: unknown }>;
@@ -65,6 +68,23 @@ export interface NativeOtherInstall {
   package: string;
   /** The name Android shows under its icon. */
   label: string;
+}
+
+/** Installed Android package identity and version read from PackageManager. */
+export interface NativeAppInfo {
+  packageName: string;
+  versionCode: number;
+  versionName: string;
+  /** SHA-256 fingerprint of the certificate installed under this package. */
+  certSha256: string;
+}
+
+/** Metadata used by Android to verify a downloaded Stable APK before installation. */
+export interface NativeReleaseMetadata {
+  sha256: string;
+  size: number;
+  versionCode: number;
+  certSha256: string;
 }
 
 /** One file below a folder the user chose with Android's folder picker. */
@@ -92,8 +112,56 @@ const folderPlugin = registerPlugin<NativeFolderPlugin>('ReelForgeFolder');
 /** Reports whether Capacitor is running on a native platform rather than in the web build. */
 export const isNative = (): boolean => Capacitor.isNativePlatform();
 
+/** Reads this installed variant's actual Android package name and version code. */
+export async function nativeAppInfo(): Promise<NativeAppInfo | null> {
+  if (!isNative()) return null;
+  const value = await systemPlugin.appInfo();
+  const versionCode = value.versionCode;
+  const certSha256 = value.certSha256;
+  if (
+    typeof value.packageName !== 'string' ||
+    !value.packageName ||
+    typeof versionCode !== 'number' ||
+    !Number.isSafeInteger(versionCode) ||
+    versionCode < 1 ||
+    typeof value.versionName !== 'string' ||
+    !value.versionName ||
+    typeof certSha256 !== 'string' ||
+    !/^[0-9a-f]{64}$/i.test(certSha256)
+  ) {
+    throw new TypeError('Android returned invalid installed app information.');
+  }
+  return { packageName: value.packageName, versionCode, versionName: value.versionName, certSha256: certSha256.toLowerCase() };
+}
+
 /** Opens Android's app-info page for this installed variant. */
 export const openNativeAppSettings = (): Promise<void> => systemPlugin.openAppSettings();
+
+/** Opens the Stable release page in Android's external handler. */
+export async function openNativeRelease(value: string): Promise<void> {
+  if (!isNative()) throw new Error('Stable release downloads are available only in the Android app.');
+  const url = new URL(value);
+  if (
+    url.protocol !== 'https:' ||
+    url.hostname !== 'github.com' ||
+    url.port ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    url.pathname !== '/ghuumi/reelforge/releases/tag/android-latest'
+  ) {
+    throw new TypeError('The Android release URL is not part of the Reelly? repository.');
+  }
+  await systemPlugin.openRelease({ url: url.toString() });
+}
+
+/** Downloads and verifies the Stable APK before handing it to Android's installer. */
+export async function installNativeRelease(metadata: NativeReleaseMetadata): Promise<void> {
+  if (!isNative()) throw new Error('Stable release downloads are available only in the Android app.');
+  const { sha256, certSha256, size, versionCode } = metadata;
+  await systemPlugin.installRelease({ sha256, certSha256, size, versionCode });
+}
 
 /**
  * Other installed editions (Stable, Experimental, or the short-lived public-alias installs). Each keeps its own

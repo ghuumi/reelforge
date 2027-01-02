@@ -3,7 +3,7 @@
  * app-install/backup notices, while route changes and pending-import handoff move
  * selected work into the editor or clip studio.
  */
-import { Clapperboard, Cloud, Copy, EllipsisVertical, Film, FolderInput, Info, Pencil, Plus, RefreshCw, Scissors, ShieldCheck, Smartphone, Sparkles, Trash, Video, X } from 'lucide-react';
+import { Clapperboard, Cloud, Copy, Download, EllipsisVertical, Film, FolderInput, Info, Pencil, Plus, RefreshCw, Scissors, ShieldCheck, Smartphone, Sparkles, Trash, Video, X } from 'lucide-react';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { experimental } from '@experimental';
 import type { ClipFolder, LibraryAssetKind, Project } from '../../types';
@@ -18,9 +18,10 @@ import { hasLegacyMoveConsumer, openLegacyMovePage, pendingLegacyMove, subscribe
 import { projectDuration } from '../../lib/editor/layout';
 import { ensureThumbs, getThumbStrip, mediaEvents } from '../../lib/media';
 import { requestNativeDocumentsPermission } from '../../lib/platform/native';
+import { isAndroidReleaseNewer, openAndroidReleaseDownload } from '../../lib/updates/releaseFeed';
 import { openCamera, openCloud, openProject, openStudio } from '../../lib/navigation/route';
 import { ago, formatBytes, formatDuration, isAndroid, isIOS, isNativeApp, isStandalone, uid } from '../../lib/shared/util';
-import { useApp } from '../../state/app';
+import { useApp, type AndroidUpdateState } from '../../state/app';
 import { drainEditorSaveQueue, flushProjectSaveChecked, toast } from '../../state/editor/store';
 import { readAppWarningPreference, subscribeAppWarnings } from '../../state/appWarnings';
 import { BackupSheet } from '../settings/BackupSheet';
@@ -474,19 +475,47 @@ export function Home() {
 
 // ---------------------------------------------------------------------------
 
-/** Presents the service-worker's downloaded update and invokes its reload bridge. */
+/** Presents the service-worker's downloaded update and the Stable Android feed. */
 function UpdateNotice() {
   const needRefresh = useApp((s) => s.needRefresh);
   const updateSW = useApp((s) => s.updateSW);
-  if (!needRefresh || !updateSW) return null;
+  const androidUpdate = useApp((s) => s.androidUpdate);
+  if (needRefresh && updateSW) {
+    return (
+      <div className="notice" role="status">
+        <RefreshCw size={20} aria-hidden />
+        <div className="body">
+          <b>Update ready</b>
+          <p>A new version of Reelly? has been downloaded.</p>
+          <button className="secondary-btn" onClick={() => void updateSW(true)}>
+            Restart to update
+          </button>
+        </div>
+      </div>
+    );
+  }
+  return <AndroidUpdateNotice update={androidUpdate} />;
+}
+
+/** Renders a validated Stable Android release when it is newer than the installed package. */
+export function AndroidUpdateNotice({ update }: { update: AndroidUpdateState }) {
+  const release = update.latestRelease;
+  const installed = update.installedVersionCode;
+  if (!update.supported || !release || installed === null || !isAndroidReleaseNewer(release, installed)) return null;
+  const download = () => {
+    void openAndroidReleaseDownload(release).catch((error: unknown) => {
+      console.error('Could not open Android release download', error);
+      toast('Could not open the update download. Try again from Settings.', 'error');
+    });
+  };
   return (
     <div className="notice" role="status">
-      <RefreshCw size={20} aria-hidden />
+      <Download size={20} aria-hidden />
       <div className="body">
-        <b>Update ready</b>
-        <p>A new version of Reelly? has been downloaded.</p>
-        <button className="secondary-btn" onClick={() => void updateSW(true)}>
-          Restart to update
+        <b>Android update available</b>
+        <p>Version {release.versionName} is ready. You're using {update.installedVersionName}. Download it, then tap Install.</p>
+        <button className="secondary-btn" onClick={download} disabled={update.downloading} aria-busy={update.downloading}>
+          {update.downloading ? 'Downloading update…' : 'Download update'}
         </button>
       </div>
     </div>

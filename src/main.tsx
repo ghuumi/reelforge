@@ -51,6 +51,7 @@ import { App } from './App';
 import { useApp } from './state/app';
 import { restoreBrowseConnection } from './lib/cloud/authentication/cloudAccess';
 import { startAutomaticBackupScheduler } from './lib/backup/autoBackup';
+import { startAndroidReleaseFeed } from './lib/updates/releaseFeed';
 import { trackKeyboard } from './lib/platform/device';
 import { startNativeLibraryMirror } from './lib/library/libraryMirror';
 import { isCurrentMovedWebOrigin } from './lib/legacy/legacy';
@@ -62,6 +63,7 @@ import { toast } from './state/editor/store';
 initTheme();
 trackKeyboard();
 startNativeLibraryMirror();
+startAndroidReleaseFeed();
 // The move page at ReelForge's old address hands its backup to this window (see lib/legacy/legacyMove.ts).
 if (!isNativeApp() && isCurrentMovedWebOrigin()) installLegacyMoveReceiver();
 void restoreBrowseConnection()

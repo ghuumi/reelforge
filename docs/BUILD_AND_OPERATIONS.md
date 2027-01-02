@@ -43,7 +43,20 @@ as plain legal documents instead of being rewritten to `index.html`.
 - browser builds poll an installed worker registration hourly.
 
 Capacitor builds intentionally skip service-worker registration. Their web files
-are packaged into the APK and updated with the APK itself.
+are packaged into the APK and updated with the APK itself. Stable Android instead
+checks the public `android-latest` release's `ReelForge.json`, throttled to six
+hours and cached locally. Native Android downloads the advertised APK into private
+cache, verifies its size, SHA-256, package, version and signing certificate, then
+opens that file in Android's installer. The download deadline grows with the APK
+size, so slow links have time to finish, and the app shows "Downloading update"
+until the installer opens. If a download finishes while the app is backgrounded,
+the verified file waits until the activity resumes, because Android can silently
+block an installer started from the background. Allow Reelly? to install unknown
+apps when Android requests it. A replaced APK is rejected rather than downloaded
+through an unverified browser URL; the app then rechecks the release metadata
+once and retries only if a different, newer APK is now advertised. It reads
+Android PackageManager rather than inferring the installed version from the web
+build, so Experimental never receives a Stable update prompt.
 
 ## TypeScript
 
@@ -245,7 +258,8 @@ must be checked against the deployed broker after operator setup.
 3. upload that APK, its checksum and build manifest as a one-day artifact;
 4. on `main`, pass it to `android-release`, which checks out no source and runs no
    npm/Gradle/source script, validates metadata/package, signs, verifies the
-   package/certificate/checksum and replaces `android-latest`;
+   package/certificate/checksum and replaces `android-latest` with the signed APK
+   and `ReelForge.json` metadata used by the in-app update feed;
 5. pass only the verified signed artifact to the `storage` job;
 6. reverify checksum/package/certificate and upload the APK and JSON details to
    the private Azure Blob container (`experimental` environment),
@@ -255,7 +269,11 @@ must be checked against the deployed broker after operator setup.
 APK version code/name come from the Actions run number. Public releases require
 the permanent signing key because Android's package updater accepts only the
 same certificate. A fingerprint check reads the final package instead of
-trusting the input keystore. Fork and branch pushes get only the unsigned
+trusting the input keystore. The native app reports exactly one installed signing
+certificate, and the update feed accepts metadata only when its certificate
+SHA-256 equals that installed certificate; missing, malformed, mismatched or
+multiple-signer state fails closed. The APK and signing-certificate SHA-256
+values are recorded in the release metadata. Fork and branch pushes get only the unsigned
 artifact. Configure `android-release` and `experimental` as protected
 environments, restrict deployments to `main`, and require reviewers. Store the
 signing secrets at environment scope; do not duplicate them as repository

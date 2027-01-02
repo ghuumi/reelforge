@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import config from '../../../capacitor.config';
 
@@ -11,6 +11,20 @@ const APP_ID = 'io.github.monicariverawork.reelforge';
 const JAVA_DIR = `android/app/src/main/java/${APP_ID.replace(/\./g, '/')}`;
 
 describe('Android update identity', () => {
+  it('requests APK installation only for the Stable release build', () => {
+    const sharedManifest = read('android/app/src/main/AndroidManifest.xml');
+    const releaseManifest = read('android/app/src/release/AndroidManifest.xml');
+    const experimentalManifestPath = 'android/app/src/experimental/AndroidManifest.xml';
+    const experimentalManifest = existsSync(new URL(experimentalManifestPath, root))
+      ? read(experimentalManifestPath)
+      : '';
+    expect(sharedManifest).not.toContain('android.permission.REQUEST_INSTALL_PACKAGES');
+    expect(releaseManifest).toContain('<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />');
+    expect(experimentalManifest).not.toContain('android.permission.REQUEST_INSTALL_PACKAGES');
+    expect(read(`${JAVA_DIR}/ReelForgeSystemPlugin.java`))
+      .toContain('Only the Stable package can install this release.');
+  });
+
   it('keeps one package id everywhere', () => {
     expect(config.appId).toBe(APP_ID);
     const gradle = read('android/app/build.gradle');
@@ -155,6 +169,53 @@ describe('Android data origin', () => {
     expect(activity).toContain('triggerWindowJSEvent("reelforgeBack")');
     expect(system).toContain('Settings.ACTION_APPLICATION_DETAILS_SETTINGS');
     expect(system).toContain('getContext().getPackageName()');
+    expect(system).toContain('info.getLongVersionCode()');
+    expect(system).toContain('SigningInfo signing = info.signingInfo');
+    expect(system).toContain('signing.hasMultipleSigners()');
+    expect(system).toContain('signers == null || signers.length != 1');
+    expect(system).toContain('Intent.ACTION_VIEW');
+    expect(system).toContain('"/ghuumi/reelforge/releases/tag/android-latest"');
+    expect(system).toContain('"https://github.com/ghuumi/reelforge/releases/download/android-latest/ReelForge.apk"');
+    expect(system).toContain('downloadRelease(pending, size, hash)');
+    expect(system).toContain('verifyRelease(file, version, certificate)');
+    expect(system).toContain('FileProvider.getUriForFile');
+    expect(system).toContain('releaseWorker.execute(() ->');
+    expect(system).toContain('releaseWorker.shutdownNow()');
+  });
+
+  it('retains connect/read inactivity timeouts during release downloads', () => {
+    const system = read(`${JAVA_DIR}/ReelForgeSystemPlugin.java`);
+    expect(system).toContain('connection.setConnectTimeout(Math.min(20_000, remaining))');
+    expect(system).toContain('RELEASE_INACTIVITY_TIMEOUT_MS');
+    expect(system).toContain('connection.setReadTimeout(Math.min(RELEASE_INACTIVITY_TIMEOUT_MS, remaining))');
+  });
+
+  // Validation failures refresh stale metadata; network failures do not, so a size mismatch must never look like one.
+  it('reports a short body that ends without a declared length as a metadata mismatch', () => {
+    const system = read(`${JAVA_DIR}/ReelForgeSystemPlugin.java`);
+    expect(system).toMatch(
+      /if \(total < expectedSize\) \{\s*\/\/[^\r\n]*\s*if \(contentLength < 0\) throw new ReleaseValidationException\("Release size does not match metadata\."\);\s*throw new IOException\("Release download ended before all bytes arrived\."\);\s*\}/,
+    );
+    expect(system).toContain('if (contentLength >= 0 && contentLength != expectedSize) {');
+  });
+
+  it('defers the verified installer handoff across pause and cancels it on destruction', () => {
+    const system = read(`${JAVA_DIR}/ReelForgeSystemPlugin.java`);
+    expect(system).toContain('getBridge().executeOnMainThread(this::resumeReleaseHandoffs)');
+    expect(system).toMatch(/handleOnPause\(\) \{\s*activityResumed = false;/);
+    expect(system).toContain('if (!activityResumed || destroyed) return;');
+    expect(system).toContain('getBridge().executeOnMainThread(() -> handoffWhenResumed(() ->');
+    expect(system).toContain('for (Runnable cancel : pendingReleaseHandoffs.values()) cancel.run();');
+    expect(read('.github/workflows/android.yml')).toContain('./gradlew testReleaseUnitTest assembleRelease');
+  });
+
+  it('uses installed and archive signer flags appropriate to each PackageManager lookup', () => {
+    const system = read(`${JAVA_DIR}/ReelForgeSystemPlugin.java`);
+    expect(system).toContain('int flags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P');
+    expect(system).toContain('manager.getPackageInfo(getContext().getPackageName(), flags)');
+    expect(system).toContain('int archiveFlags = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P');
+    expect(system).toContain('? PackageManager.GET_SIGNING_CERTIFICATES : 0) | PackageManager.GET_SIGNATURES');
+    expect(system).toContain('manager.getPackageArchiveInfo(file.getAbsolutePath(), archiveFlags)');
   });
 
   it('owns native screen recording through a foreground MediaProjection service', () => {

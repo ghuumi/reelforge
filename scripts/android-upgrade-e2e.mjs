@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import sharp from 'sharp';
@@ -21,6 +22,25 @@ const adbQuiet = (...argv) => {
     return { ok: false, output: `${error.stdout ?? ''}${error.stderr ?? ''}`.trim() };
   }
 };
+
+export function requestsInstallPackages(packageDump) {
+  const lines = packageDump.split('\n');
+  const start = lines.findIndex(line => /^\s*requested permissions:\s*$/.test(line));
+  if (start < 0) throw new Error('Package dump has no requested permissions section.');
+  const indent = lines[start].match(/^[ \t]*/)[0].length;
+  for (const line of lines.slice(start + 1)) {
+    if (!line.trim()) continue;
+    if (line.match(/^[ \t]*/)[0].length <= indent) break;
+    // A listed permission may be followed by flags, as in "android.permission.NAME: restricted=true".
+    if (line.trim().split(/[\s:]/)[0] === 'android.permission.REQUEST_INSTALL_PACKAGES') return true;
+  }
+  return false;
+}
+
+function verifyInstallPermission(packageName, expected) {
+  const actual = requestsInstallPackages(adb('shell', 'dumpsys', 'package', packageName));
+  if (actual !== expected) throw new Error(`${packageName} install-package permission: expected ${expected}, got ${actual}.`);
+}
 
 function withTimeout(promise, ms, label) {
   let timer;
@@ -379,6 +399,72 @@ async function verifyRecoveryFiles(app) {
   }, 90_000);
 }
 
+// Build-tools 37 labels the certificate with its signature scheme ("V3.0 Signer:"); older releases number the signers.
+export function parseApkSigner(report) {
+  const signers = [...report.matchAll(/^(?:Signer #\d+|V\d+(?:\.\d+)? Signer:) certificate SHA-256 digest:[ \t]*([^\r\n]*)/gim)];
+  const digest = signers[0]?.[1].trim();
+  if (signers.length !== 1 || !digest || !/^[0-9a-f]{64}$/i.test(digest)) {
+    throw new Error(`The candidate APK must have exactly one valid signing certificate. apksigner reported:\n${report.trim().slice(0, 2000)}`);
+  }
+  return digest.toLowerCase();
+}
+
+function candidateApkSigner(candidate) {
+  const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT;
+  if (!sdk) throw new Error('ANDROID_HOME or ANDROID_SDK_ROOT is required to locate apksigner.');
+  const buildTools = join(sdk, 'build-tools');
+  const apksigner = readdirSync(buildTools)
+    .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
+    .map(version => join(buildTools, version, 'apksigner'))
+    .find(existsSync);
+  if (!apksigner) throw new Error('apksigner was not found in the Android SDK build tools.');
+  const report = execFileSync(apksigner, ['verify', '--print-certs', candidate], { encoding: 'utf8' });
+  return parseApkSigner(report);
+}
+
+export async function verifyNativeReleaseBridge(app, expected) {
+  const info = await app.evaluate('Capacitor.Plugins.ReelForgeSystem.appInfo()');
+  if (info?.packageName !== app.packageName || info?.certSha256 !== expected) {
+    throw new Error(`Installed app signing certificate did not match the candidate APK: ${JSON.stringify(info)}.`);
+  }
+
+  const rejection = await app.evaluate(`(async () => {
+    try {
+      await Capacitor.Plugins.ReelForgeSystem.openRelease({
+        url: 'https://github.com/ghuumi/reelforge/releases/%2e%2e/issues'
+      });
+      return null;
+    } catch (error) {
+      return String(error?.message ?? error);
+    }
+  })()`);
+  if (!rejection?.includes('That URL is not a Reelly? release.')) {
+    throw new Error(`The native release bridge did not reject path traversal: ${rejection}`);
+  }
+
+  const invalid = await app.evaluate(`(async () => {
+    const valid = { sha256: 'a'.repeat(64), certSha256: 'b'.repeat(64), size: 1, versionCode: 1 };
+    const cases = [
+      { ...valid, sha256: 'bad' },
+      { ...valid, size: -1 },
+      { ...valid, versionCode: 1.5 },
+      ...(${JSON.stringify(app.packageName)}.endsWith('.experimental') ? [valid] : [])
+    ];
+    return Promise.all(cases.map(async (options) => {
+      try {
+        await Capacitor.Plugins.ReelForgeSystem.installRelease(options);
+        return null;
+      } catch (error) {
+        return error?.code ?? null;
+      }
+    }));
+  })()`);
+  const count = app.packageName.endsWith('.experimental') ? 4 : 3;
+  if (!Array.isArray(invalid) || invalid.length !== count || invalid.some(code => code !== 'RELEASE_VALIDATION_FAILED')) {
+    throw new Error(`The native release bridge accepted invalid metadata or a non-Stable install: ${JSON.stringify(invalid)}`);
+  }
+}
+
 async function clickButton(app, label) {
   await retry(label, () => app.evaluate(`(() => {
     const button = Array.from(document.querySelectorAll('button')).find(b =>
@@ -494,6 +580,7 @@ async function verifyFolderRecovery(stableApk) {
   const stable = new App('io.github.monicariverawork.reelforge');
   adb('install', stableApk);
   try {
+    verifyInstallPermission(stable.packageName, true);
     await stable.start();
     const before = await readState(stable);
     if (before.project || before.media || before.clip) throw new Error('Expected an empty Stable install before granting access.');
@@ -560,7 +647,9 @@ async function main(args) {
     console.log(`Installing candidate update: ${candidate}`);
     const installCandidate = adbQuiet('install', '-r', candidate);
     if (!installCandidate.ok) throw new Error(`Candidate APK did not install as an update: ${installCandidate.output}`);
+    if (packageName === 'io.github.monicariverawork.reelforge.experimental') verifyInstallPermission(packageName, false);
     await app.start();
+    await verifyNativeReleaseBridge(app, candidateApkSigner(candidate));
     const retained = await requireState(app, 'IndexedDB after APK update');
     await verifyRecoveryFiles(app);
 
