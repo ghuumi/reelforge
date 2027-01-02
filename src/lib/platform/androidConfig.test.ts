@@ -190,6 +190,16 @@ describe('Android data origin', () => {
     expect(system).toContain('connection.setReadTimeout(Math.min(RELEASE_INACTIVITY_TIMEOUT_MS, remaining))');
   });
 
+  it('defers the verified installer handoff across pause and cancels it on destruction', () => {
+    const system = read(`${JAVA_DIR}/ReelForgeSystemPlugin.java`);
+    expect(system).toContain('getBridge().executeOnMainThread(this::resumeReleaseHandoffs)');
+    expect(system).toMatch(/handleOnPause\(\) \{\s*activityResumed = false;/);
+    expect(system).toContain('if (!activityResumed || destroyed) return;');
+    expect(system).toContain('getBridge().executeOnMainThread(() -> handoffWhenResumed(() ->');
+    expect(system).toContain('for (Runnable cancel : pendingReleaseHandoffs.values()) cancel.run();');
+    expect(read('.github/workflows/android.yml')).toContain('./gradlew testReleaseUnitTest assembleRelease');
+  });
+
   it('uses installed and archive signer flags appropriate to each PackageManager lookup', () => {
     const system = read(`${JAVA_DIR}/ReelForgeSystemPlugin.java`);
     expect(system).toContain('int flags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P');

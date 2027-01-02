@@ -33,6 +33,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 @CapacitorPlugin(name = "ReelForgeSystem")
 public final class ReelForgeSystemPlugin extends Plugin {
@@ -44,9 +46,44 @@ public final class ReelForgeSystemPlugin extends Plugin {
     private static final long ASSUMED_BYTES_PER_SECOND = 1024L * 1024 / 8;
     private static final int RELEASE_INACTIVITY_TIMEOUT_MS = 60_000;
     private final ExecutorService releaseWorker = Executors.newSingleThreadExecutor();
+    private final Map<Runnable, Runnable> pendingReleaseHandoffs = new LinkedHashMap<>();
+    private boolean activityResumed;
+    private boolean destroyed;
+
+    @Override
+    protected void handleOnResume() {
+        activityResumed = true;
+        getBridge().executeOnMainThread(this::resumeReleaseHandoffs);
+    }
+
+    @Override
+    protected void handleOnPause() {
+        activityResumed = false;
+    }
+
+    void handoffWhenResumed(Runnable launch, Runnable cancel) {
+        if (destroyed) {
+            cancel.run();
+        } else if (activityResumed) {
+            launch.run();
+        } else {
+            pendingReleaseHandoffs.put(launch, cancel);
+        }
+    }
+
+    void resumeReleaseHandoffs() {
+        if (!activityResumed || destroyed) return;
+        Map<Runnable, Runnable> ready = new LinkedHashMap<>(pendingReleaseHandoffs);
+        pendingReleaseHandoffs.clear();
+        for (Runnable launch : ready.keySet()) launch.run();
+    }
 
     @Override
     protected void handleOnDestroy() {
+        destroyed = true;
+        activityResumed = false;
+        for (Runnable cancel : pendingReleaseHandoffs.values()) cancel.run();
+        pendingReleaseHandoffs.clear();
         releaseWorker.shutdownNow();
     }
     /** Every package ReelForge and Reelly? have shipped under: Stable, Experimental and the short-lived public aliases. */
@@ -407,7 +444,7 @@ public final class ReelForgeSystemPlugin extends Plugin {
                 verifyRelease(file, version, certificate);
                 Uri uri = FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", file);
                 if (!file.setLastModified(System.currentTimeMillis())) throw new IOException("Could not retain verified release.");
-                getBridge().executeOnMainThread(() -> {
+                getBridge().executeOnMainThread(() -> handoffWhenResumed(() -> {
                     try {
                         if (getActivity() == null || getActivity().isFinishing()) {
                             call.reject("The app closed before the Android installer opened.", "RELEASE_INSTALL_FAILED");
@@ -422,7 +459,7 @@ public final class ReelForgeSystemPlugin extends Plugin {
                     } catch (android.content.ActivityNotFoundException | SecurityException error) {
                         call.reject("Could not open the Android installer.", "RELEASE_INSTALL_FAILED", error);
                     }
-                });
+                }, () -> call.reject("The app closed before the Android installer opened.", "RELEASE_INSTALL_FAILED")));
             } catch (ReleaseValidationException | NoSuchAlgorithmException | PackageManager.NameNotFoundException error) {
                 call.reject("The downloaded release could not be verified.", "RELEASE_VALIDATION_FAILED", error);
             } catch (IOException error) {

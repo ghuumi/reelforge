@@ -210,7 +210,7 @@ jobs:
           log="$(mktemp "$RUNNER_TEMP/gradle-apk.XXXXXX")"
           trap 'rm -f "$log"' EXIT
           for attempt in 1 2 3; do
-            if ./gradlew assembleRelease --no-daemon 2>&1 | tee "$log"; then
+            if ./gradlew testReleaseUnitTest assembleRelease --no-daemon 2>&1 | tee "$log"; then
               exit 0
             else
               status=$?
