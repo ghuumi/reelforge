@@ -114,7 +114,7 @@ export function Editor({ id }: { id: string }) {
         <b style={{ color: 'var(--text)', fontSize: 17 }}>Project not found</b>
         <span>It may have been deleted, or this device's storage was cleared.</span>
         <button className="secondary-btn" onClick={goHome}>
-          Back to projects
+          Back
         </button>
       </div>
     );
@@ -142,7 +142,7 @@ export function Editor({ id }: { id: string }) {
   );
 }
 
-/** Saves and returns to the project list once open sheets have released their history entries. */
+/** Saves and returns to the previous screen once open sheets have released their history entries. */
 async function leave() {
   pause();
   useEditor.getState().closeSheet();
@@ -175,7 +175,7 @@ function TopBar({ onLeave }: { onLeave: () => void }) {
 
   return (
     <header className="topbar">
-      <button className="icon-btn" aria-label="Back to projects" onClick={onLeave}>
+      <button className="icon-btn" aria-label="Back" onClick={onLeave}>
         <ChevronLeft size={26} />
       </button>
       <button className="title" aria-label={`Project name: ${name}. Tap to rename`} onClick={() => void rename()}>

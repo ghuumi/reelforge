@@ -199,14 +199,14 @@ describe('home settings', () => {
     expect(renderToStaticMarkup(<AndroidUpdateNotice update={update} />)).not.toContain('Android update available');
   });
 
-  it('offers direct cloud backup after an Azure connection exists', () => {
+  it('offers Android direct cloud backup after an Azure connection exists', () => {
     const sessionStorage = memoryStorage();
     const localStorage = memoryStorage();
     sessionStorage.setItem(
       CLOUD_STORAGE_KEY,
       JSON.stringify({ version: 1, connection: parseAzureContainerUrl(URL) }),
     );
-    vi.stubGlobal('window', { sessionStorage, localStorage });
+    vi.stubGlobal('window', { sessionStorage, localStorage, Capacitor: { isNativePlatform: () => true } });
     vi.stubGlobal('sessionStorage', sessionStorage);
     vi.stubGlobal('localStorage', localStorage);
 
@@ -214,7 +214,7 @@ describe('home settings', () => {
     const html = renderToStaticMarkup(<BackupSheet onClose={noop} onRestored={noop} onBackedUp={noop} />);
 
     expect(html).toContain('Upload a backup');
-    expect(html).toContain('Also download a copy');
+    expect(html).toContain('Also save on this device');
   });
 
   it('shows and summarizes a user-configured automatic backup schedule', () => {

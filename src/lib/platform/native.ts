@@ -30,7 +30,7 @@ export {
   NATIVE_LIBRARY_MANIFEST,
   NATIVE_STORAGE_ROOT,
   nativeLegacyRecoveryPackage,
-  nativeLibraryDirectoryForMode,
+  nativeLibraryDirectoryForEdition,
 } from './nativePaths';
 /** Backward-compatible name for callers that still refer to the automatic recovery pointer. */
 export const NATIVE_LIBRARY_FILE = NATIVE_LIBRARY_MANIFEST;

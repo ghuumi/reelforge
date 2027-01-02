@@ -357,20 +357,28 @@ read-only screen over three modules in `src/lib/cloud/`:
 - `storage/cloudStorage.ts` talks to Azure. It lists one virtual folder, or everything below
   it, a page at a time with Azure's continuation marker, and downloads a blob with
   progress and cancellation. A Microsoft connection authorizes with a bearer token and
-  a SAS connection carries its token in the URL.
+  a SAS connection carries its token in the URL. Browser SAS connections stay only in
+  page memory; only Android may persist one for its explicit app-session/device choice.
 - `transfers/cloudBrowse.ts` is pure logic with no I/O: file kinds, breadcrumbs, filtering,
-  sorting, selection and the explanation shown for each kind of failure.
+  sorting, selection and the explanation shown for each kind of failure. `cloudActivity.ts`
+  is the local `read`/`unread` state layer over those files.
 - `transfers/cloudTransfer.ts` moves a selection. It saves the files to the device, or fetches
   them as `File`s that `startProject` opens as an ordinary import, so the editor does
   not know they came from the cloud. Only video and photos can start a project.
 
 Listing needs Azure's List permission: a SAS must include it (`sp` contains `l`) and
 a signed-in user's role must allow it. When it is missing, the explorer says what to
-change instead of showing an empty container. Direct thumbnails exist only for SAS
-connections, whose signed links are self-contained; a Microsoft connection needs a
-header, so it shows icons and loads a preview on request in the details sheet.
-Nothing is listed, previewed or downloaded until the creator opens the explorer, and
-nothing in the container is changed.
+change instead of showing an empty container. Direct SAS connections expose self-contained
+links; the shared broker can mint the same short-lived, asset-scoped grant for thumbnails
+without downloading the file. A direct Microsoft connection still loads a small preview
+on request in the details sheet. Nothing is listed, previewed or downloaded until the
+creator opens the explorer, and nothing in the container is changed.
+
+Files start `unread` and become `read` only after a successful download or after a project
+start is accepted. The default explorer filter hides read files; the filter icon opens
+one sheet for the **View Unread** checkbox and optional date filtering. Read state is
+credential-free and device-local. Starting a project keeps the Cloud files history entry,
+and its folder, filters and scroll position are restored when Back returns from the editor.
 
 Downloads follow the platform. Browsers read the response as a stream and fold it into
 a `Blob` every 8 MiB, so a large file is not held in the JavaScript heap, then start

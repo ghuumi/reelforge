@@ -46,9 +46,9 @@ Camera
 CloudExplorer
 ├─ header: up/back, title, grid/list, refresh, storage account
 ├─ breadcrumbs, search, kind chips + "Include subfolders"
-├─ body: connect | no-List | error | skeleton | empty | sort row + Item list + "Load more files"
+├─ body: connect | no-List | error | skeleton | empty | filter/sort row + Item list + "Load more files"
 ├─ .cx-bar: selection actions, or transfer progress with Cancel
-└─ CloudFileSheet? + StorageAccountSheet?   (portaled)
+└─ CloudFileSheet? + Cloud filters? + StorageAccountSheet?   (portaled)
 
 Newsroom?                           (Experimental only; elsewhere the route shows Home)
 ├─ Desk: back + title, show menu + undo/redo, Record, rundown (Review + Record
@@ -79,12 +79,13 @@ An asynchronous close can open a confirmation without losing its place.
 Returning `false` keeps the surface open and restores its history level if
 Back consumed it.
 
-The camera and the cloud explorer exist to make a project, so they start one with
-`openProject(id, { replace: true })`: the editor takes over their history entry,
-and Back from it lands on Home rather than on a recording or a list that has been
-used up. A replace takes whatever entry is on top, so a screen first closes its
-sheets and awaits `afterClosing()` from `lib/navigation/back.ts`, which resolves once the
-closed sheets and dialogs have unmounted and given their entries back.
+The camera exists only to make a project, so it starts one with
+`openProject(id, { replace: true })`: the editor takes over its history entry and Back
+lands on Home. Cloud files also closes its sheets and awaits `afterClosing()`, but it
+pushes the project route and saves the folder/filter/scroll position in that Cloud files
+history entry. Back from the editor therefore restores the exact browser position.
+`afterClosing()` resolves once the closed sheets and dialogs have unmounted and given
+their entries back.
 `SettingsButton` does the same before it calls `openCloud` from the storage
 sheet's "Browse files" button.
 
@@ -483,20 +484,30 @@ to the container.
   entry stands for "inside a folder", so Back goes up a level before it leaves. In
   grid view the folders are a compact `.cx-folders` strip above the thumbnails, so
   the files keep the screen; in list view they are rows.
+- Read state is the literal enum pair `read`/`unread`, stored in device-local cloud
+  activity. Unseen files default to `unread`; successful downloads and accepted project
+  starts mark them `read`. The filter icon's sheet combines **View Unread** with the
+  date picker. The default checked state filters out read files without deleting them.
+  Shared-library activity distinguishes asset versions, so a replacement appears unread.
+  A record saved before versions were tracked keeps its Downloaded and Project created
+  badges but stays unread, because it cannot be tied to one revision.
 - Selection is a set of blob paths. The circle toggles a file. Once anything is
   selected a tap on any file toggles it; with nothing selected it opens
   `CloudFileSheet`. `Item` is memoised so transfer progress does not redraw a long
-  listing. `Thumb` loads a real image or first frame only near the screen, and
-  only for a SAS connection, because a Microsoft-signed one has no link to hand an
-  image tag.
+  listing. `Thumb` resolves a real image or first frame only near the screen: direct
+  SAS links are used as-is, while shared-library files use a short-lived, asset-scoped
+  grant. A failed shared-library preview can request a fresh grant and restore its playback
+  position. Direct Microsoft sign-in alone falls back to an icon in the list.
 - Transfers run through `cloudTransfer.ts` under one `AbortController`
   (`transferAbort`), which also aborts on unmount. The `.cx-bar` shows the
   selection's count and size with Start project and Download, or, during a
   transfer, the file name, its place in the set, the percentage and Cancel. A
   download that finds files gone from the container says so and refreshes the list.
 - Start project accepts only videos and photos (`isVisual`) and confirms above
-  1 GiB. It then closes any sheet, awaits `afterClosing()` and calls
-  `startProject(files, { replace: true })`.
+  1 GiB. It then closes any sheet, awaits `afterClosing()`, writes the current
+  folder/filter/anchor/scroll state to `history.state`, and calls `startProject`
+  without `replace`. An accepted start marks the retained files read; Back from the
+  editor restores the Cloud files entry and its saved position.
 
 ## Appearance and theming
 
@@ -522,7 +533,9 @@ encrypted. From the reconnect card the details stay remembered and the toggle on
 decides whether to keep the sign-in. It starts on only when the remembered details
 say the person chose it (`staySignedIn`): details saved by an earlier version,
 whose toggle promised no tokens on disk, start it off. Access tokens stay
-memory-only. SAS storage is session/device opt-in. The sheet verifies
+memory-only. Browser SAS storage is page-memory only, never local or session
+storage: a reload or tab close drops it. Android SAS storage is app-session/device
+opt-in. The sheet verifies
 access, asks `restoreCloudConnection` on mount for a kept sign-in, and uploads
 selected files sequentially under `holdWakeLock`. While a dropped block waits to
 be retried, its busy text says "Reconnecting". A file that still fails keeps it

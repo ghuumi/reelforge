@@ -3,7 +3,7 @@ import {
   NATIVE_LIBRARY_DIRECTORY,
   NATIVE_LIBRARY_FILE,
   NATIVE_MAX_RANGE_BYTES,
-  nativeLibraryDirectoryForMode,
+  nativeLibraryDirectoryForEdition,
   nativeLegacyRecoveryPackage,
   nativeAppInfo,
   nativeOtherInstalls,
@@ -390,10 +390,10 @@ describe('checking for a file already saved on the phone', () => {
     it('scopes recovery paths to the Android package that owns the build', async () => {
       expect(NATIVE_LIBRARY_FILE).toBe('ReelForge/Library/io.github.monicariverawork.reelforge/manifest.json');
       expect(NATIVE_LIBRARY_DIRECTORY).toBe('ReelForge/Library/io.github.monicariverawork.reelforge');
-      expect(nativeLibraryDirectoryForMode('experimental')).toBe(
+      expect(nativeLibraryDirectoryForEdition('experimental')).toBe(
         'ReelForge/Library/io.github.monicariverawork.reelforge.experimental',
       );
-      expect(nativeLegacyRecoveryPackage('production')).toBe('io.github.ghuumiruma.reelforge');
+      expect(nativeLegacyRecoveryPackage('stable')).toBe('io.github.ghuumiruma.reelforge');
       expect(nativeLegacyRecoveryPackage('experimental')).toBe('io.github.ghuumiruma.reelforge.experimental');
       fake.saved = [NATIVE_LIBRARY_FILE];
       fake.contents[NATIVE_LIBRARY_FILE] = btoa('x');

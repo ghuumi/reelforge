@@ -4,6 +4,8 @@ import { readCloudActivity } from '../../lib/cloud/transfers/cloudActivity';
 import { saveProject } from '../../lib/db';
 import { newProject } from '../../lib/editor/defaults';
 import { importFiles } from '../../lib/media';
+import { afterClosing } from '../../lib/navigation/back';
+import { openProject } from '../../lib/navigation/route';
 import { useEditor } from '../../state/editor/store';
 import { importAndInsert, startProject, takePendingImport } from './actions';
 
@@ -15,6 +17,7 @@ vi.mock('../../lib/db', () => ({
 vi.mock('../../lib/media', () => ({ importFiles: vi.fn() }));
 vi.mock('../../lib/platform/device', () => ({ acquireWakeLock: vi.fn(), primeKeyboard: vi.fn() }));
 vi.mock('../../lib/platform/haptics', () => ({ haptic: vi.fn() }));
+vi.mock('../../lib/navigation/back', () => ({ afterClosing: vi.fn(async () => {}) }));
 vi.mock('../../lib/navigation/route', () => ({ openProject: vi.fn() }));
 vi.mock('../shared/dialog', () => ({ promptDialog: vi.fn() }));
 vi.mock('../library/folders', () => ({ chooseLibraryFolder: vi.fn(async () => ({ folderId: null })) }));
@@ -30,6 +33,7 @@ const asset: MediaAsset = {
 beforeEach(() => {
   vi.useFakeTimers();
   vi.clearAllMocks();
+  vi.mocked(afterClosing).mockResolvedValue();
   const values = new Map<string, string>();
   vi.stubGlobal('localStorage', {
     getItem: (key: string) => values.get(key) ?? null,
@@ -58,8 +62,28 @@ it('hands cloud identities through project creation without prematurely marking 
   await importAndInsert(pending!.files, 'main', pending!);
   expect(useEditor.getState().project?.main).toMatchObject([{ mediaId: asset.id }]);
   expect(readCloudActivity(keys[0])).toEqual({});
-  expect(readCloudActivity(keys[1])).toEqual({ projectCreatedAt: expect.any(Number) });
+  expect(readCloudActivity(keys[1])).toEqual({ readState: 'read', projectCreatedAt: expect.any(Number) });
   expect(takePendingImport(project.id)).toBeNull();
+});
+
+it('waits for the folder chooser to leave history before opening the project', async () => {
+  let finishClosing!: () => void;
+  let chooserClosed!: () => void;
+  const chooserClosing = new Promise<void>((resolve) => { finishClosing = resolve; });
+  const reachedClosing = new Promise<void>((resolve) => { chooserClosed = resolve; });
+  vi.mocked(afterClosing).mockImplementationOnce(() => {
+    chooserClosed();
+    return chooserClosing;
+  });
+
+  const creating = startProject(files);
+  await reachedClosing;
+  expect(saveProject).toHaveBeenCalledOnce();
+  expect(openProject).not.toHaveBeenCalled();
+
+  finishClosing();
+  expect(await creating).toBe(true);
+  expect(openProject).toHaveBeenCalledOnce();
 });
 
 it('records nothing while import is pending or when insertion fails', async () => {

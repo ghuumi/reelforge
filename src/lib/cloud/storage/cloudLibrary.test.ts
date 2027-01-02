@@ -2,12 +2,14 @@ import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   connectLibrary, disconnectLibrary, hashLibraryBlob, listLibrary, parseLibraryGrant, parseLibrarySetup,
-  readLibraryConnection, restoreLibraryConnection, uploadLibraryReel, downloadLibraryFile,
-  isLibrarySettingsTrusted, trustLibrarySettings,
+  readLibraryConnection, restoreLibraryConnection, uploadLibraryReel, downloadLibraryFile, signedLibraryUrl,
+  isLibraryRemovalPending, isLibrarySettingsTrusted, trustLibrarySettings,
   type LibraryAsset, type LibraryConnection,
 } from './cloudLibrary';
 import { microsoftStorageHeaders, restoreMicrosoftSession, signInMicrosoft, signOutMicrosoft, supportsMicrosoftStorage } from '../authentication/azureIdentity';
 import { CLOUD_STORAGE_KEY, disconnectCloudStorage, parseAzureContainerUrl, readCloudConnection, restoreCloudConnection, saveCloudConnection } from './cloudStorage';
+
+const harness = vi.hoisted(() => ({ native: false }));
 
 vi.mock('../authentication/azureIdentity', () => ({
   supportsMicrosoftStorage: vi.fn(() => true),
@@ -17,7 +19,10 @@ vi.mock('../authentication/azureIdentity', () => ({
   restoreMicrosoftSession: vi.fn(async () => null),
   microsoftStorageHeaders: vi.fn(async () => ({ Authorization: 'Bearer broker-only-token' })),
 }));
-vi.mock('../../shared/util', async (original) => ({ ...await original<typeof import('../../shared/util')>(), isNativeApp: () => false }));
+vi.mock('../../shared/util', async (original) => ({
+  ...await original<typeof import('../../shared/util')>(),
+  isNativeApp: () => harness.native,
+}));
 const settings = {
   tenantId: '11111111-1111-4111-8111-111111111111',
   clientId: '22222222-2222-4222-8222-222222222222',
@@ -43,6 +48,7 @@ const storage = {
 };
 const http = vi.fn<typeof fetch>();
 beforeEach(async () => {
+  harness.native = false;
   vi.stubGlobal('localStorage', storage);
   const session = new Map<string, string>();
   const sessionStorage = { getItem: (key: string) => session.get(key) ?? null, setItem: (key: string, value: string) => { session.set(key, value); }, removeItem: (key: string) => { session.delete(key); } };
@@ -59,6 +65,69 @@ beforeEach(async () => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('shared library setup', () => {
+  it('keeps a failed sign-out disconnected and permits retry before reconnecting', async () => {
+    vi.mocked(signOutMicrosoft).mockRejectedValueOnce(new Error('Removal failed'));
+    await expect(disconnectLibrary()).rejects.toThrow('Removal failed');
+    expect(isLibraryRemovalPending()).toBe(true);
+    expect(readLibraryConnection()).toBeNull();
+    expect(await restoreLibraryConnection()).toBeNull();
+    expect(restoreMicrosoftSession).not.toHaveBeenCalled();
+    await expect(connectLibrary(settings, true)).rejects.toThrow(/Remove the previous/);
+    await disconnectLibrary();
+    expect(isLibraryRemovalPending()).toBe(false);
+  });
+  it('retains the disconnect request across a module restart until removal succeeds', async () => {
+    let rejectSignOut!: (error: Error) => void;
+    vi.mocked(signOutMicrosoft).mockImplementationOnce(() => new Promise<void>((_resolve, reject) => { rejectSignOut = reject; }));
+    const disconnect = disconnectLibrary();
+    expect(stored.get('rf-shared-library-removal-pending')).toBe('1');
+    rejectSignOut(new Error('Removal failed'));
+    await expect(disconnect).rejects.toThrow('Removal failed');
+
+    vi.resetModules();
+    const restarted = await import('./cloudLibrary');
+    expect(restarted.isLibraryRemovalPending()).toBe(true);
+    await expect(restarted.restoreLibraryConnection()).resolves.toBeNull();
+    expect(restoreMicrosoftSession).not.toHaveBeenCalled();
+    await expect(restarted.connectLibrary(settings, true)).rejects.toThrow(/Remove the previous/);
+    await restarted.disconnectLibrary();
+    expect(restarted.isLibraryRemovalPending()).toBe(false);
+    expect(stored.has('rf-shared-library-removal-pending')).toBe(false);
+    await disconnectLibrary();
+  });
+  it('fails closed and reports storage failure when removal also fails', async () => {
+    vi.stubGlobal('localStorage', {
+      getItem: () => { throw new Error('Storage blocked'); },
+      setItem: () => { throw new Error('Storage blocked'); },
+      removeItem: () => { throw new Error('Storage blocked'); },
+    });
+    vi.mocked(signOutMicrosoft).mockRejectedValueOnce(new Error('Removal failed'));
+    await expect(disconnectLibrary()).rejects.toThrow(/save the disconnect request/);
+    expect(isLibraryRemovalPending()).toBe(true);
+    await expect(restoreLibraryConnection()).resolves.toBeNull();
+    vi.stubGlobal('localStorage', storage);
+    await disconnectLibrary();
+  });
+  it('does not restore a library when the persisted intent cannot be read after restart', async () => {
+    vi.stubGlobal('localStorage', {
+      getItem: () => { throw new Error('Storage blocked'); },
+      setItem: () => { throw new Error('Storage blocked'); },
+      removeItem: () => { throw new Error('Storage blocked'); },
+    });
+    vi.resetModules();
+    const restarted = await import('./cloudLibrary');
+    expect(restarted.isLibraryRemovalPending()).toBe(true);
+    await expect(restarted.restoreLibraryConnection()).resolves.toBeNull();
+    expect(restoreMicrosoftSession).not.toHaveBeenCalled();
+  });
+  it('retains the request when clearing the persisted intent fails', async () => {
+    vi.stubGlobal('localStorage', { ...storage, removeItem: () => { throw new Error('Storage blocked'); } });
+    await expect(disconnectLibrary()).rejects.toThrow(/sign-in was removed/);
+    expect(isLibraryRemovalPending()).toBe(true);
+    expect(stored.get('rf-shared-library-removal-pending')).toBe('1');
+    vi.stubGlobal('localStorage', storage);
+    await disconnectLibrary();
+  });
   it('reads the same base64url, padded and older labelled setup formats as StreamStudio', () => {
     const payload = { version: 1, ...settings };
     expect(parseLibrarySetup(`Setup:\n${code(payload)}\nCopy this code`)).toEqual(settings);
@@ -97,6 +166,7 @@ describe('shared library setup', () => {
     expect(http).not.toHaveBeenCalled();
   });
   it('keeps an older direct SAS available when a shared library connects and disconnects', async () => {
+    harness.native = true;
     const sas = 'https://old.blob.core.windows.net/backups?se=2099-01-01T00%3A00%3A00Z&sr=c&sp=rcwl&sig=old';
     const direct = saveCloudConnection(parseAzureContainerUrl(sas), true);
     trustLibrarySettings(settings);
@@ -120,6 +190,32 @@ describe('shared library setup', () => {
     expect(signOutMicrosoft).not.toHaveBeenCalled();
     expect(await restoreLibraryConnection()).toMatchObject({ ...settings, remembered: true });
     vi.mocked(restoreMicrosoftSession).mockResolvedValue(null);
+  });
+  it('does not restore a kept library session while disconnect sign-out is pending', async () => {
+    trustLibrarySettings(settings);
+    let resolveSignOut!: () => void;
+    vi.mocked(signOutMicrosoft).mockImplementationOnce(() => new Promise<void>((resolve) => { resolveSignOut = resolve; }));
+    vi.mocked(restoreMicrosoftSession).mockClear();
+    const disconnect = disconnectLibrary();
+    const anotherDisconnect = disconnectLibrary();
+    expect(anotherDisconnect).toBe(disconnect);
+    await expect(connectLibrary(settings, true)).rejects.toThrow(/Remove the previous/);
+    await expect(restoreLibraryConnection()).resolves.toBeNull();
+    expect(restoreMicrosoftSession).not.toHaveBeenCalled();
+    resolveSignOut();
+    await disconnect;
+    expect(signOutMicrosoft).toHaveBeenCalledOnce();
+  });
+  it('reports a signed-out state when Microsoft sign-out fails after the local disconnect', async () => {
+    trustLibrarySettings(settings);
+    http.mockResolvedValueOnce(json({ assets: [], usedBytes: 0, limitBytes: 100 }));
+    await connectLibrary(settings, false);
+    vi.mocked(signOutMicrosoft).mockRejectedValueOnce(new Error('sign-out failed'));
+
+    await expect(disconnectLibrary()).rejects.toMatchObject({
+      name: 'CloudStorageError', code: 'signed-out',
+    });
+    expect(readLibraryConnection()).toBeNull();
   });
   it('does not request a Microsoft token for setup details the user has not trusted', async () => {
     await expect(connectLibrary(settings, false)).rejects.toThrow(/Review and trust/);
@@ -157,10 +253,12 @@ describe('shared catalog navigation and transfer', () => {
       asset, { ...asset, assetId: 'old', readOnly: true, sha256: '' },
       { ...asset, assetId: 'recording', role: 'recording' }, { ...asset, assetId: 'waiting', state: 'pending' },
     ] }));
-    expect((await listLibrary(connection)).folders.map((folder) => folder.name)).toEqual(['Recordings', 'Reels']);
+    const listing = await listLibrary(connection);
+    expect(listing.folders.map((folder) => folder.name)).toEqual(['Recordings', 'Reels']);
     const page = await listLibrary(connection, { prefix: 'Reels/' });
     expect(page.files).toHaveLength(2);
     expect(page.files.map((file) => file.name)).toEqual([asset.name, asset.name]);
+    expect(page.files.map((file) => file.assetVersion)).toEqual([asset.assetVersion, asset.assetVersion]);
     expect(http.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true);
   });
   it('keeps managed asset folder paths as navigable virtual directories', async () => {
@@ -188,6 +286,87 @@ describe('shared catalog navigation and transfer', () => {
     expect(String(target)).toContain('/library/assets/reel-1/v2.mp4?sig=temporary');
     expect(new Headers(init?.headers).get('authorization')).toBeNull();
     expect(http.mock.calls).toHaveLength(3);
+  });
+  it('resolves a shared-library thumbnail through an asset-scoped grant without downloading the file', async () => {
+    http.mockResolvedValueOnce(json({ assets: [asset] })).mockResolvedValueOnce(json(grant));
+    const file = (await listLibrary(connection, { delimiter: null })).files[0];
+    const url = await signedLibraryUrl(connection, file.path);
+    expect(url).toContain('/library/assets/reel-1/v2.mp4?sig=temporary');
+    expect(http.mock.calls).toHaveLength(2);
+    expect(http.mock.calls[1][1]).toMatchObject({ method: 'POST' });
+  });
+  it('replaces a failed cached preview grant when a refresh is requested', async () => {
+    http.mockResolvedValueOnce(json({ assets: [asset] }))
+      .mockResolvedValueOnce(json(grant))
+      .mockResolvedValueOnce(json({ ...grant, url: `${grant.url}&renewed=1` }));
+    const file = (await listLibrary(connection, { delimiter: null })).files[0];
+    await signedLibraryUrl(connection, file.path);
+    expect(await signedLibraryUrl(connection, file.path, undefined, true)).toContain('renewed=1');
+    expect(await signedLibraryUrl(connection, file.path)).toContain('renewed=1');
+    expect(http).toHaveBeenCalledTimes(3);
+  });
+  it('requests a fresh grant for a full transfer even when a preview grant is cached', async () => {
+    http.mockResolvedValueOnce(json({ assets: [asset] }))
+      .mockResolvedValueOnce(json(grant))
+      .mockResolvedValueOnce(json({ ...grant, url: `${grant.url}&purpose=full` }))
+      .mockResolvedValueOnce(new Response('video'));
+    const file = (await listLibrary(connection, { delimiter: null })).files[0];
+    await signedLibraryUrl(connection, file.path);
+    expect(await (await downloadLibraryFile(connection, file.path)).text()).toBe('video');
+    expect(http.mock.calls).toHaveLength(4);
+    expect(http.mock.calls[2][1]).toMatchObject({ method: 'POST' });
+    expect(String(http.mock.calls[3][0])).toContain('purpose=full');
+  });
+  it('rejects a grant response that finishes after the library disconnect generation changes', async () => {
+    http.mockResolvedValueOnce(json({ assets: [asset] }));
+    const file = (await listLibrary(connection, { delimiter: null })).files[0];
+    let resolveGrant!: (response: Response) => void;
+    http.mockImplementationOnce(() => new Promise<Response>((resolve) => { resolveGrant = resolve; }));
+    const pending = signedLibraryUrl(connection, file.path);
+    await vi.waitFor(() => expect(http).toHaveBeenCalledTimes(2));
+    await disconnectLibrary();
+    resolveGrant(json(grant));
+    await expect(pending).rejects.toThrow(/connection changed/);
+  });
+  it('rejects a cached preview result if disconnect starts before it resolves', async () => {
+    http.mockResolvedValueOnce(json({ assets: [asset] })).mockResolvedValueOnce(json(grant));
+    const file = (await listLibrary(connection, { delimiter: null })).files[0];
+    await signedLibraryUrl(connection, file.path);
+
+    const pending = signedLibraryUrl(connection, file.path);
+    const disconnect = disconnectLibrary();
+
+    await expect(pending).rejects.toThrow(/connection changed/);
+    await disconnect;
+    expect(http).toHaveBeenCalledTimes(2);
+  });
+  it('rejects a grant started while disconnect sign-out is pending', async () => {
+    http.mockResolvedValueOnce(json({ assets: [asset] }));
+    const file = (await listLibrary(connection, { delimiter: null })).files[0];
+    let resolveSignOut!: () => void;
+    vi.mocked(signOutMicrosoft).mockImplementationOnce(() => new Promise<void>((resolve) => { resolveSignOut = resolve; }));
+    const disconnect = disconnectLibrary();
+    await expect(signedLibraryUrl(connection, file.path)).rejects.toThrow(/Refresh/);
+    expect(http).toHaveBeenCalledTimes(1);
+    resolveSignOut();
+    await disconnect;
+  });
+  it('requires a new broker grant after reconnecting with the same library asset', async () => {
+    trustLibrarySettings(settings);
+    http.mockResolvedValueOnce(json({ assets: [asset] }))
+      .mockResolvedValueOnce(json(grant))
+      .mockResolvedValueOnce(json({ assets: [asset], usedBytes: 5, limitBytes: 100 }))
+      .mockResolvedValueOnce(json({ assets: [asset], usedBytes: 5, limitBytes: 100 }))
+      .mockResolvedValueOnce(json({ ...grant, url: `${grant.url}&session=next` }));
+    const file = (await listLibrary(connection, { delimiter: null })).files[0];
+    await signedLibraryUrl(connection, file.path);
+    await disconnectLibrary();
+    const reconnected = await connectLibrary(settings, false);
+    const reconnectedFile = (await listLibrary(reconnected, { delimiter: null })).files[0];
+    await signedLibraryUrl(reconnected, reconnectedFile.path);
+    const brokerCalls = http.mock.calls.filter(([, init]) => init?.method === 'POST');
+    expect(brokerCalls).toHaveLength(2);
+    expect(String(brokerCalls[1][0])).toContain('reel-1/download-grant');
   });
   it('rejects a corrupt managed file rather than importing or saving it', async () => {
     http.mockResolvedValueOnce(json({ assets: [asset] })).mockResolvedValueOnce(json(grant)).mockResolvedValueOnce(new Response('wrong'));

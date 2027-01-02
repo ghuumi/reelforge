@@ -6,7 +6,7 @@ import {
 } from '../authentication/azureIdentity';
 import {
   cleanCloudFolderPath,
-  CloudStorageError, suspendCloudStorage, downloadAzureBlob, notifyCloudConnectionChanged,
+  CloudStorageError, suspendCloudStorage, downloadAzureBlob, notifyCloudConnectionChanged, signedBlobUrl,
   uploadAzureBlobAt, type AzureSasConnection, type CloudFile, type CloudListing,
   type CloudUpload, type DownloadOptions, type ListOptions, type UploadProgress, type UploadRetry,
 } from './cloudStorage';
@@ -20,6 +20,8 @@ const PREFIX = 'streamstudio-cloud-v1:';
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const HASH_CHUNK = 3 * 1024 * 1024;
 const MAX_FILE = 64 * 1024 ** 3;
+const GRANT_EXPIRY_BUFFER = 30 * 1000;
+const REMOVAL_PENDING_KEY = 'rf-shared-library-removal-pending';
 
 export interface LibrarySettings {
   tenantId: string;
@@ -52,8 +54,12 @@ interface Grant { assetId: string; assetVersion: number; url: string; expiresAt:
 interface Listing { assets: LibraryAsset[]; usedBytes: number; limitBytes: number }
 let current: LibraryConnection | null = null;
 let generation = 0;
+let disconnecting = false;
+let removalPending = false;
+let disconnectOperation: Promise<void> | null = null;
 let restoring: Promise<LibraryConnection | null> | null = null;
 const assets = new Map<string, LibraryAsset>();
+const grants = new Map<string, { connection: AzureSasConnection; path: string; expiresAt: number; asset: LibraryAsset }>();
 
 export function validateSettings(raw: LibrarySettings): LibrarySettings {
   if (typeof raw?.tenantId !== 'string' || typeof raw.clientId !== 'string' || typeof raw.serviceAddress !== 'string') {
@@ -131,8 +137,14 @@ const identitySettings = (settings: LibrarySettings) => ({
   audience: 'library' as const,
 });
 export const readLibraryConnection = () => current;
+export const isLibraryRemovalPending = () => {
+  if (removalPending) return true;
+  try { return localStorage.getItem(REMOVAL_PENDING_KEY) !== null; }
+  catch { return supportsMicrosoftStorage(); }
+};
 
 export function restoreLibraryConnection(): Promise<LibraryConnection | null> {
+  if (disconnecting || isLibraryRemovalPending()) return Promise.resolve(null);
   if (current || !supportsMicrosoftStorage()) return Promise.resolve(current);
   if (restoring) return restoring;
   const started = generation;
@@ -158,12 +170,14 @@ export function restoreLibraryConnection(): Promise<LibraryConnection | null> {
 }
 
 export async function connectLibrary(settings: LibrarySettings, staySignedIn: boolean, signal?: AbortSignal): Promise<LibraryConnection> {
+  if (disconnecting || isLibraryRemovalPending()) throw new CloudStorageError('Remove the previous Microsoft sign-in before connecting again.');
   const checked = validateSettings(settings);
   if (!isLibrarySettingsTrusted(checked)) {
     throw new CloudStorageError('Review and trust this exact library server before signing in with Microsoft.');
   }
   if (!supportsMicrosoftStorage()) throw new CloudStorageError('Shared library Microsoft sign-in is available in the Android app. Direct Azure SAS connections still work in this browser.');
   generation++;
+  disconnecting = false;
   current = null;
   suspendCloudStorage();
   await signInMicrosoft(identitySettings(checked), signal);
@@ -186,12 +200,46 @@ export async function connectLibrary(settings: LibrarySettings, staySignedIn: bo
   }
 }
 
-export async function disconnectLibrary(): Promise<void> {
+export function disconnectLibrary(): Promise<void> {
+  if (disconnectOperation) return disconnectOperation;
   generation++;
-  await signOutMicrosoft();
+  disconnecting = true;
   current = null;
   assets.clear();
+  grants.clear();
+  removalPending = true;
+  let intentStored = false;
+  try {
+    localStorage.setItem(REMOVAL_PENDING_KEY, '1');
+    intentStored = true;
+  } catch {
+    // Still attempt native removal when browser storage is unavailable.
+  }
   notifyCloudConnectionChanged();
+  disconnectOperation = (async () => {
+    let signedOut = false;
+    try {
+      await signOutMicrosoft();
+      signedOut = true;
+      if (!intentStored) throw new Error('Browser storage is unavailable.');
+      localStorage.removeItem(REMOVAL_PENDING_KEY);
+      removalPending = false;
+    } catch (error) {
+      removalPending = true;
+      if (signedOut) throw new CloudStorageError('The sign-in was removed, but the disconnect request could not be saved. Allow device storage and try again.', { cause: error });
+      if (!intentStored) throw new CloudStorageError('Could not remove the saved sign-in or save the disconnect request. Allow device storage and try disconnecting again.', { cause: error });
+      throw error instanceof CloudStorageError ? error : new CloudStorageError(
+        error instanceof Error && error.message
+          ? error.message
+          : 'Microsoft sign-out did not finish. The library is disconnected; retry removing the saved sign-in.',
+        { code: 'signed-out', cause: error },
+      );
+    } finally {
+      disconnecting = false;
+      disconnectOperation = null;
+    }
+  })();
+  return disconnectOperation;
 }
 
 async function broker<T>(connection: LibraryConnection, path: string, method: string, body?: unknown, signal?: AbortSignal): Promise<T> {
@@ -307,6 +355,7 @@ export async function listLibrary(connection: LibraryConnection, options: ListOp
       kind: 'file', name: asset.name, path,
       contentType: asset.mimeType, size: asset.bytes,
       modified: Number.isFinite(Date.parse(asset.createdAt)) ? Date.parse(asset.createdAt) : null,
+      assetVersion: asset.assetVersion,
     });
   }
   const prefix = options.prefix ?? '';
@@ -357,17 +406,55 @@ export function parseLibraryGrant(grant: Grant, asset: LibraryAsset): { connecti
   };
 }
 
+function throwIfLibraryConnectionChanged(startedGeneration: number, startedDuringDisconnect: boolean): void {
+  if (startedDuringDisconnect || disconnecting || generation !== startedGeneration) {
+    throw new CloudStorageError('The library connection changed while this transfer was loading. Refresh and try again.');
+  }
+}
+
 export async function downloadLibraryFile(connection: LibraryConnection, path: string, options: DownloadOptions = {}): Promise<Blob> {
-  const id = decodeURIComponent(path.split('/').at(-1) ?? '');
-  const asset = assets.get(assetKey(connection, id));
-  if (!asset) throw new CloudStorageError('Refresh the library before downloading this file.', { code: 'not-found' });
-  const grant = await broker<Grant>(connection, `library/assets/${encodeURIComponent(id)}/download-grant`, 'POST', undefined, options.signal);
-  const target = parseLibraryGrant(grant, asset);
-  const blob = await downloadAzureBlob(target.connection, target.path, { ...options, size: asset.bytes, contentType: asset.mimeType });
+  const startedGeneration = generation;
+  const startedDuringDisconnect = disconnecting;
+  const { connection: targetConnection, path: targetPath, asset } = await libraryTransferTarget(connection, path, options.signal, false);
+  throwIfLibraryConnectionChanged(startedGeneration, startedDuringDisconnect);
+  const blob = await downloadAzureBlob(targetConnection, targetPath, { ...options, size: asset.bytes, contentType: asset.mimeType });
   if (blob.size !== asset.bytes || (!asset.readOnly && (!/^[0-9a-f]{64}$/.test(asset.sha256) || await hashLibraryBlob(blob, options.signal) !== asset.sha256))) {
     throw new CloudStorageError('The downloaded file did not match the library. Refresh and download it again.');
   }
   return blob;
+}
+
+async function libraryTransferTarget(connection: LibraryConnection, path: string, signal?: AbortSignal, usePreviewCache = true, refresh = false) {
+  throwIfAborted(signal);
+  const id = decodeURIComponent(path.split('/').at(-1) ?? '');
+  const asset = assets.get(assetKey(connection, id));
+  if (!asset) throw new CloudStorageError('Refresh the library before downloading this file.', { code: 'not-found' });
+  const startedGeneration = generation;
+  const startedDuringDisconnect = disconnecting;
+  const key = `${startedGeneration}|${assetKey(connection, id)}|${asset.assetVersion}`;
+  if (usePreviewCache && !refresh) {
+    const cached = grants.get(key);
+    if (cached && cached.expiresAt - Date.now() > GRANT_EXPIRY_BUFFER) {
+      return cached;
+    }
+  }
+  const grant = await broker<Grant>(connection, `library/assets/${encodeURIComponent(id)}/download-grant`, 'POST', undefined, signal);
+  const target = parseLibraryGrant(grant, asset);
+  throwIfLibraryConnectionChanged(startedGeneration, startedDuringDisconnect);
+  const cachedTarget = { ...target, expiresAt: target.connection.expiresAt, asset };
+  if (usePreviewCache) grants.set(key, cachedTarget);
+  return cachedTarget;
+}
+
+/** Short-lived, asset-scoped Azure URL used only for native image/video previews. */
+export async function signedLibraryUrl(connection: LibraryConnection, path: string, signal?: AbortSignal, refresh = false): Promise<string> {
+  const startedGeneration = generation;
+  const startedDuringDisconnect = disconnecting;
+  const target = await libraryTransferTarget(connection, path, signal, true, refresh);
+  throwIfLibraryConnectionChanged(startedGeneration, startedDuringDisconnect);
+  const url = signedBlobUrl(target.connection, target.path);
+  if (!url) throw new CloudStorageError('The library did not return a preview address.');
+  return url;
 }
 
 interface UploadOptions {
