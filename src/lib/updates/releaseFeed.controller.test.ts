@@ -95,6 +95,28 @@ afterEach(() => {
 });
 
 describe('the Android release controller', () => {
+  it('does not restore state after rejection while package identity is pending', async () => {
+    const { nativeAppInfo, installNativeRelease } = await import('../platform/native');
+    const { useApp } = await import('../../state/app');
+    const { checkForAndroidReleaseUpdate, openAndroidReleaseDownload, parseAndroidReleaseMetadata } = await import('./releaseFeed');
+    let finishIdentity!: (info: typeof fake.info) => void;
+    vi.mocked(nativeAppInfo).mockImplementationOnce(() => new Promise(resolve => { finishIdentity = resolve; }));
+    const check = checkForAndroidReleaseUpdate(true);
+    const error = Object.assign(new Error('Invalid APK'), { code: 'RELEASE_VALIDATION_FAILED' });
+    vi.mocked(installNativeRelease).mockRejectedValueOnce(error);
+    const install = openAndroidReleaseDownload(parseAndroidReleaseMetadata(metadata));
+    const rejectedInstall = expect(install).rejects.toBe(error);
+    await vi.waitFor(() => expect(useApp.getState().androidUpdate.status).toBe('error'));
+
+    finishIdentity({ ...fake.info });
+    await expect(check).resolves.toBe(false);
+    await rejectedInstall;
+    expect(fake.requests).toBe(1);
+    expect(useApp.getState().androidUpdate).toMatchObject({
+      status: 'error', latestRelease: null, checkedAt: null,
+    });
+  });
+
   it('publishes an available release and reuses a fresh cache', async () => {
     const { useApp } = await import('../../state/app');
     const { checkForAndroidReleaseUpdate } = await import('./releaseFeed');

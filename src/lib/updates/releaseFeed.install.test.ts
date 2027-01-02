@@ -61,9 +61,42 @@ describe('installing a Stable Android release', () => {
     fake.install.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
     const first = openAndroidReleaseDownload(release);
     const second = openAndroidReleaseDownload(release);
+    expect(useApp.getState().androidUpdate.downloading).toBe(true);
+    await vi.waitFor(() => expect(fake.install).toHaveBeenCalledTimes(1));
     expect(fake.install).toHaveBeenCalledTimes(1);
     finish();
     await Promise.all([first, second]);
+    expect(useApp.getState().androidUpdate.downloading).toBe(false);
+  });
+
+  it('queues different releases, deduplicates queued requests, and stays busy across refreshes and failures', async () => {
+    const { checkForAndroidReleaseUpdate, openAndroidReleaseDownload } = await import('./releaseFeed');
+    const { useApp } = await import('../../state/app');
+    await checkForAndroidReleaseUpdate(true);
+    const firstRelease = useApp.getState().androidUpdate.latestRelease!;
+    const secondRelease = { ...firstRelease, size: firstRelease.size + 1 };
+    let rejectFirst!: (error: Error) => void;
+    let finishSecond!: () => void;
+    fake.install
+      .mockImplementationOnce(() => new Promise<void>((_resolve, reject) => { rejectFirst = reject; }))
+      .mockImplementationOnce(() => new Promise<void>(resolve => { finishSecond = resolve; }));
+    const first = openAndroidReleaseDownload(firstRelease);
+    const failure = expect(first).rejects.toThrow('offline');
+    const second = openAndroidReleaseDownload(secondRelease);
+    const duplicate = openAndroidReleaseDownload({ ...secondRelease });
+    await vi.waitFor(() => expect(fake.install).toHaveBeenCalledTimes(1));
+    await checkForAndroidReleaseUpdate(true);
+    expect(useApp.getState().androidUpdate.downloading).toBe(true);
+
+    rejectFirst(new Error('offline'));
+    await failure;
+    await vi.waitFor(() => expect(fake.install).toHaveBeenCalledTimes(2));
+    expect(fake.install).toHaveBeenNthCalledWith(2, secondRelease);
+    expect(useApp.getState().androidUpdate.downloading).toBe(true);
+    finishSecond();
+    await Promise.all([second, duplicate]);
+    expect(fake.install).toHaveBeenCalledTimes(2);
+    expect(useApp.getState().androidUpdate.downloading).toBe(false);
   });
 
   it('passes validated metadata to the native installer', async () => {
@@ -85,21 +118,105 @@ describe('installing a Stable Android release', () => {
     fake.install.mockRejectedValueOnce(error);
 
     await expect(openAndroidReleaseDownload(release)).rejects.toBe(error);
+    expect(useApp.getState().androidUpdate.downloading).toBe(false);
     expect(useApp.getState().androidUpdate).toMatchObject({ status: 'error', latestRelease: null });
     expect(localStorage.getItem('rf-android-release-feed-v1')).toBeNull();
   });
 
   it('retains the available release on a network failure', async () => {
     const { checkForAndroidReleaseUpdate, openAndroidReleaseDownload } = await import('./releaseFeed');
+    const { nativeFetch } = await import('../platform/native');
     const { useApp } = await import('../../state/app');
     await checkForAndroidReleaseUpdate(true);
     const release = useApp.getState().androidUpdate.latestRelease!;
     const error = Object.assign(new Error('Offline'), { code: 'RELEASE_NETWORK' });
     fake.install.mockRejectedValueOnce(error);
+    const fetches = vi.mocked(nativeFetch).mock.calls.length;
 
     await expect(openAndroidReleaseDownload(release)).rejects.toBe(error);
     expect(useApp.getState().androidUpdate.latestRelease).toEqual(release);
     expect(localStorage.getItem('rf-android-release-feed-v1')).not.toBeNull();
+    expect(nativeFetch).toHaveBeenCalledTimes(fetches);
+  });
+
+  it('refreshes throttled metadata and retries a different newer compatible APK once', async () => {
+    const { checkForAndroidReleaseUpdate, openAndroidReleaseDownload } = await import('./releaseFeed');
+    const { nativeFetch } = await import('../platform/native');
+    const { useApp } = await import('../../state/app');
+    await checkForAndroidReleaseUpdate(true);
+    const release = useApp.getState().androidUpdate.latestRelease!;
+    vi.mocked(nativeFetch).mockResolvedValueOnce(new Response(JSON.stringify({
+      ...release, packageName: 'io.github.monicariverawork.reelforge', fileName: 'ReelForge.apk',
+      versionCode: 125, versionName: '1.125', sha256: 'd'.repeat(64),
+    })));
+    fake.install.mockRejectedValueOnce(Object.assign(new Error('APK replaced'), { code: 'RELEASE_VALIDATION_FAILED' }));
+    const fetches = vi.mocked(nativeFetch).mock.calls.length;
+
+    await expect(openAndroidReleaseDownload(release)).resolves.toBeUndefined();
+    expect(nativeFetch).toHaveBeenCalledTimes(fetches + 1);
+    expect(fake.install).toHaveBeenCalledTimes(2);
+    expect(fake.install).toHaveBeenLastCalledWith(expect.objectContaining({
+      versionCode: 125, sha256: 'd'.repeat(64),
+    }));
+  });
+
+  it.each([
+    { versionCode: 124, sha256: 'd'.repeat(64), certSha256: 'c'.repeat(64) },
+    { versionCode: 123, sha256: 'd'.repeat(64), certSha256: 'c'.repeat(64) },
+    { versionCode: 125, sha256: 'b'.repeat(64), certSha256: 'c'.repeat(64) },
+    { versionCode: 125, sha256: 'd'.repeat(64), certSha256: 'e'.repeat(64) },
+  ])('does not retry rejected or non-newer metadata: %j', async candidate => {
+    const { checkForAndroidReleaseUpdate, openAndroidReleaseDownload } = await import('./releaseFeed');
+    const { nativeFetch } = await import('../platform/native');
+    const { useApp } = await import('../../state/app');
+    await checkForAndroidReleaseUpdate(true);
+    const release = useApp.getState().androidUpdate.latestRelease!;
+    vi.mocked(nativeFetch).mockResolvedValueOnce(new Response(JSON.stringify({
+      ...release, packageName: 'io.github.monicariverawork.reelforge', fileName: 'ReelForge.apk',
+      ...candidate, versionName: `1.${candidate.versionCode}`,
+    })));
+    const error = Object.assign(new Error('Invalid APK'), { code: 'RELEASE_VALIDATION_FAILED' });
+    fake.install.mockRejectedValueOnce(error);
+
+    await expect(openAndroidReleaseDownload(release)).rejects.toBe(error);
+    expect(fake.install).toHaveBeenCalledTimes(1);
+    expect(useApp.getState().androidUpdate.latestRelease).toBeNull();
+  });
+
+  it('does not refresh or retry again when the replacement fails native validation', async () => {
+    const { checkForAndroidReleaseUpdate, openAndroidReleaseDownload } = await import('./releaseFeed');
+    const { nativeFetch } = await import('../platform/native');
+    const { useApp } = await import('../../state/app');
+    await checkForAndroidReleaseUpdate(true);
+    const release = useApp.getState().androidUpdate.latestRelease!;
+    vi.mocked(nativeFetch).mockResolvedValueOnce(new Response(JSON.stringify({
+      ...release, packageName: 'io.github.monicariverawork.reelforge', fileName: 'ReelForge.apk',
+      versionCode: 125, versionName: '1.125', sha256: 'd'.repeat(64),
+    })));
+    const error = Object.assign(new Error('Invalid APK'), { code: 'RELEASE_VALIDATION_FAILED' });
+    fake.install.mockRejectedValue(error);
+    const fetches = vi.mocked(nativeFetch).mock.calls.length;
+
+    await expect(openAndroidReleaseDownload(release)).rejects.toBe(error);
+    expect(fake.install).toHaveBeenCalledTimes(2);
+    expect(nativeFetch).toHaveBeenCalledTimes(fetches + 1);
+    expect(useApp.getState().androidUpdate.latestRelease).toBeNull();
+  });
+
+  it('does not retry when the forced metadata refresh is offline', async () => {
+    const { checkForAndroidReleaseUpdate, openAndroidReleaseDownload } = await import('./releaseFeed');
+    const { nativeFetch } = await import('../platform/native');
+    const { useApp } = await import('../../state/app');
+    await checkForAndroidReleaseUpdate(true);
+    const release = useApp.getState().androidUpdate.latestRelease!;
+    vi.mocked(nativeFetch).mockRejectedValueOnce(new Error('offline'));
+    const error = Object.assign(new Error('Invalid APK'), { code: 'RELEASE_VALIDATION_FAILED' });
+    fake.install.mockRejectedValueOnce(error);
+
+    await expect(openAndroidReleaseDownload(release)).rejects.toBe(error);
+    expect(fake.install).toHaveBeenCalledTimes(1);
+    expect(useApp.getState().androidUpdate.latestRelease).toBeNull();
+    expect(localStorage.getItem('rf-android-release-feed-v1')).toBeNull();
   });
 
   it('does not discard a newer release when an older installation fails validation', async () => {
@@ -140,5 +257,38 @@ describe('installing a Stable Android release', () => {
     await expect(refresh).resolves.toBe(false);
     expect(useApp.getState().androidUpdate.latestRelease).toBeNull();
     expect(localStorage.getItem('rf-android-release-feed-v1')).toBeNull();
+  });
+
+  it.each(['success', 'network', 'validation'])('ignores stale refresh %s after a successful replacement retry', async outcome => {
+    const { checkForAndroidReleaseUpdate, openAndroidReleaseDownload } = await import('./releaseFeed');
+    const { nativeFetch } = await import('../platform/native');
+    const { useApp } = await import('../../state/app');
+    await checkForAndroidReleaseUpdate(true);
+    const release = useApp.getState().androidUpdate.latestRelease!;
+    let finishRefresh!: (response: Response) => void;
+    let rejectRefresh!: (error: Error) => void;
+    vi.mocked(nativeFetch).mockImplementationOnce(() => new Promise((resolve, reject) => {
+      finishRefresh = resolve;
+      rejectRefresh = reject;
+    }));
+    const staleRefresh = checkForAndroidReleaseUpdate(true);
+    await vi.waitFor(() => expect(finishRefresh).toBeTypeOf('function'));
+    vi.mocked(nativeFetch).mockResolvedValueOnce(new Response(JSON.stringify({
+      ...release, packageName: 'io.github.monicariverawork.reelforge', fileName: 'ReelForge.apk',
+      versionCode: 125, versionName: '1.125', sha256: 'd'.repeat(64),
+    })));
+    fake.install.mockRejectedValueOnce(Object.assign(new Error('APK replaced'), { code: 'RELEASE_VALIDATION_FAILED' }));
+    await openAndroidReleaseDownload(release);
+    const recovered = useApp.getState().androidUpdate;
+    const cached = localStorage.getItem('rf-android-release-feed-v1');
+
+    if (outcome === 'network') rejectRefresh(new Error('offline'));
+    else finishRefresh(new Response(JSON.stringify(outcome === 'validation' ? {} : {
+      ...release, packageName: 'io.github.monicariverawork.reelforge', fileName: 'ReelForge.apk',
+    })));
+    await expect(staleRefresh).resolves.toBe(false);
+    expect(useApp.getState().androidUpdate).toEqual(recovered);
+    expect(localStorage.getItem('rf-android-release-feed-v1')).toBe(cached);
+    expect(recovered.latestRelease?.versionCode).toBe(125);
   });
 });

@@ -139,6 +139,22 @@ describe('Android data origin', () => {
     expect(system).toContain('releaseWorker.shutdownNow()');
   });
 
+  it('retains connect/read inactivity timeouts during release downloads', () => {
+    const system = read(`${JAVA_DIR}/ReelForgeSystemPlugin.java`);
+    expect(system).toContain('connection.setConnectTimeout(Math.min(20_000, remaining))');
+    expect(system).toContain('RELEASE_INACTIVITY_TIMEOUT_MS');
+    expect(system).toContain('connection.setReadTimeout(Math.min(RELEASE_INACTIVITY_TIMEOUT_MS, remaining))');
+  });
+
+  it('uses installed and archive signer flags appropriate to each PackageManager lookup', () => {
+    const system = read(`${JAVA_DIR}/ReelForgeSystemPlugin.java`);
+    expect(system).toContain('int flags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P');
+    expect(system).toContain('manager.getPackageInfo(getContext().getPackageName(), flags)');
+    expect(system).toContain('int archiveFlags = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P');
+    expect(system).toContain('? PackageManager.GET_SIGNING_CERTIFICATES : 0) | PackageManager.GET_SIGNATURES');
+    expect(system).toContain('manager.getPackageArchiveInfo(file.getAbsolutePath(), archiveFlags)');
+  });
+
   it('owns native screen recording through a foreground MediaProjection service', () => {
     const manifest = read('android/app/src/main/AndroidManifest.xml');
     const activity = read(`${JAVA_DIR}/MainActivity.java`);

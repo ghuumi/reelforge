@@ -181,6 +181,7 @@ function writeCache(checkedAt: number, release: AndroidReleaseInfo) {
 
 function rejectCachedRelease() {
   rejectionGeneration++;
+  checking = null;
   memoryCache = null;
   cacheRejected = true;
   try {
@@ -199,6 +200,7 @@ function updateState(patch: Partial<AndroidUpdateState>) {
 function stableState(info: NativeAppInfo, release: AndroidReleaseInfo | null, checkedAt: number | null): AndroidUpdateState {
   return {
     supported: true,
+    downloading: useApp.getState().androidUpdate.downloading,
     status: release
       ? isAndroidReleaseNewer(release, info.versionCode) ? 'available' : 'current'
       : 'idle',
@@ -238,7 +240,7 @@ async function stableIdentity(): Promise<NativeAppInfo | null> {
  */
 export async function checkForAndroidReleaseUpdate(force = false): Promise<boolean> {
   if (checking) return checking;
-  checking = (async () => {
+  const operation = (async () => {
     const generation = rejectionGeneration;
     let info: NativeAppInfo | null;
     try {
@@ -248,7 +250,7 @@ export async function checkForAndroidReleaseUpdate(force = false): Promise<boole
       console.warn('Could not read Android app version information', error);
       return false;
     }
-    if (!info) return false;
+    if (!info || generation !== rejectionGeneration) return false;
 
     const usableCached = readCache((release) => isAndroidReleaseCertificateMatch(release, info));
     const previous = usableCached ? stableState(info, usableCached.release, usableCached.checkedAt) : stableState(info, null, null);
@@ -276,37 +278,71 @@ export async function checkForAndroidReleaseUpdate(force = false): Promise<boole
       return false;
     }
   })();
+  checking = operation;
   try {
-    return await checking;
+    return await operation;
   } finally {
-    checking = null;
+    if (checking === operation) checking = null;
   }
 }
 
 let installing: Promise<void> | null = null;
+const pendingInstalls = new Map<string, Promise<void>>();
 
-/** Downloads and verifies the exact advertised APK before opening Android's installer. */
+function rejectInstalledRelease(release: AndroidReleaseInfo): boolean {
+  const current = useApp.getState().androidUpdate.latestRelease;
+  if (current && (
+    current.sha256 !== release.sha256 || current.versionCode !== release.versionCode ||
+    current.certSha256 !== release.certSha256 || current.size !== release.size
+  )) return false;
+  rejectCachedRelease();
+  return true;
+}
+
+/** Verifies the advertised APK, refreshing replaced metadata for at most one newer-APK retry. */
 export async function openAndroidReleaseDownload(release: AndroidReleaseInfo): Promise<void> {
   if (release.downloadUrl !== ANDROID_RELEASE_DOWNLOAD_URL) throw new TypeError('This is not the Stable Android release.');
   if (cacheRejected) throw new ReleaseValidationError('The Android release was rejected. Check for updates again.');
-  if (installing) return installing;
-  installing = (async () => {
+  const requested = { ...release };
+  const key = JSON.stringify([requested.versionCode, requested.sha256, requested.certSha256, requested.size]);
+  const pending = pendingInstalls.get(key);
+  if (pending) return pending;
+  const operation = (installing ?? Promise.resolve()).catch(() => undefined).then(async () => {
     try {
-      await installNativeRelease(release);
+      await installNativeRelease(requested);
     } catch (error) {
-      const current = useApp.getState().androidUpdate.latestRelease;
+      if (object(error)?.code !== 'RELEASE_VALIDATION_FAILED' || !rejectInstalledRelease(requested)) throw error;
+      if (!await checkForAndroidReleaseUpdate(true)) throw error;
+      const state = useApp.getState().androidUpdate;
+      const refreshed = state.latestRelease;
       if (
-        object(error)?.code === 'RELEASE_VALIDATION_FAILED' &&
-        (!current || (current.sha256 === release.sha256 && current.versionCode === release.versionCode))
-      ) rejectCachedRelease();
-      throw error;
+        !refreshed ||
+        refreshed.sha256 === requested.sha256 ||
+        refreshed.versionCode <= requested.versionCode ||
+        !isAndroidReleaseNewer(refreshed, state.installedVersionCode ?? 0)
+      ) {
+        rejectCachedRelease();
+        throw error;
+      }
+      try {
+        await installNativeRelease(refreshed);
+      } catch (retryError) {
+        if (object(retryError)?.code === 'RELEASE_VALIDATION_FAILED') rejectInstalledRelease(refreshed);
+        throw retryError;
+      }
     }
-  })();
-  try {
-    await installing;
-  } finally {
-    installing = null;
-  }
+  });
+  const tracked = operation.finally(() => {
+    pendingInstalls.delete(key);
+    if (pendingInstalls.size === 0) {
+      installing = null;
+      updateState({ downloading: false });
+    }
+  });
+  pendingInstalls.set(key, tracked);
+  installing = tracked;
+  updateState({ downloading: true });
+  return tracked;
 }
 
 let started = false;

@@ -40,7 +40,9 @@ public final class ReelForgeSystemPlugin extends Plugin {
     private static final String STABLE_PACKAGE = "io.github.monicariverawork.reelforge";
     private static final long MAX_RELEASE_SIZE = 1024L * 1024 * 1024;
     private static final long MAX_SAFE_INTEGER = 9007199254740991L;
-    private static final long RELEASE_DEADLINE_MS = 5 * 60_000L;
+    private static final long MIN_RELEASE_DEADLINE_MS = 10 * 60_000L;
+    private static final long ASSUMED_BYTES_PER_SECOND = 1024L * 1024 / 8;
+    private static final int RELEASE_INACTIVITY_TIMEOUT_MS = 60_000;
     private final ExecutorService releaseWorker = Executors.newSingleThreadExecutor();
 
     @Override
@@ -249,10 +251,15 @@ public final class ReelForgeSystemPlugin extends Plugin {
         return (int) Math.min(remaining, Integer.MAX_VALUE);
     }
 
+    static long releaseDeadlineDurationMs(long expectedSize) {
+        long transferTime = (expectedSize * 1000L + ASSUMED_BYTES_PER_SECOND - 1) / ASSUMED_BYTES_PER_SECOND;
+        return Math.max(MIN_RELEASE_DEADLINE_MS, transferTime + 5 * 60_000L);
+    }
+
     private static void downloadRelease(File file, long expectedSize, String expectedHash)
         throws IOException, NoSuchAlgorithmException, ReleaseValidationException {
         URL url = new URL(RELEASE_URL);
-        long deadline = SystemClock.elapsedRealtime() + RELEASE_DEADLINE_MS;
+        long deadline = SystemClock.elapsedRealtime() + releaseDeadlineDurationMs(expectedSize);
         ScheduledExecutorService watchdog = Executors.newSingleThreadScheduledExecutor();
         try {
             for (int redirects = 0; redirects <= 5; redirects++) {
@@ -262,7 +269,7 @@ public final class ReelForgeSystemPlugin extends Plugin {
                 try {
                     connection.setInstanceFollowRedirects(false);
                     connection.setConnectTimeout(Math.min(20_000, remaining));
-                    connection.setReadTimeout(Math.min(60_000, remaining));
+                    connection.setReadTimeout(Math.min(RELEASE_INACTIVITY_TIMEOUT_MS, remaining));
                     connection.setRequestProperty("Accept-Encoding", "identity");
                     int status = connection.getResponseCode();
                     remainingReleaseTime(deadline);
@@ -354,7 +361,10 @@ public final class ReelForgeSystemPlugin extends Plugin {
         int flags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
             ? PackageManager.GET_SIGNING_CERTIFICATES : PackageManager.GET_SIGNATURES;
         PackageInfo installed = manager.getPackageInfo(getContext().getPackageName(), flags);
-        PackageInfo archive = manager.getPackageArchiveInfo(file.getAbsolutePath(), flags);
+        // Android 9 and 10 archive parsing also needs the legacy flag to collect certificates.
+        int archiveFlags = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+            ? PackageManager.GET_SIGNING_CERTIFICATES : 0) | PackageManager.GET_SIGNATURES;
+        PackageInfo archive = manager.getPackageArchiveInfo(file.getAbsolutePath(), archiveFlags);
         if (archive == null || !getContext().getPackageName().equals(archive.packageName)) {
             throw new ReleaseValidationException("Release package does not match the installed app.");
         }

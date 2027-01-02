@@ -59,17 +59,19 @@ export function AndroidUpdateRow({ update }: { update: AndroidUpdateState }) {
       void checkForAndroidReleaseUpdate(true);
     }
   };
-  const detail = available && release
-    ? `Version ${release.versionName} is ready · tap to download`
-    : update.status === 'checking'
-      ? 'Checking the latest public release…'
-      : update.status === 'error'
-        ? 'Could not check automatically · tap to retry'
-        : update.status === 'current'
-          ? `Up to date · checked ${ago(update.checkedAt ?? Date.now())}`
-          : `Current version ${update.installedVersionName ?? 'unknown'}`;
+  const detail = update.downloading
+    ? 'Downloading update…'
+    : available && release
+      ? `Version ${release.versionName} is ready · tap to download`
+      : update.status === 'checking'
+        ? 'Checking the latest public release…'
+        : update.status === 'error'
+          ? 'Could not check automatically · tap to retry'
+          : update.status === 'current'
+            ? `Up to date · checked ${ago(update.checkedAt ?? Date.now())}`
+            : `Current version ${update.installedVersionName ?? 'unknown'}`;
   return (
-    <button className="settings-row" onClick={handleUpdate} disabled={!available && update.status === 'checking'}>
+    <button className="settings-row" onClick={handleUpdate} disabled={update.downloading || (!available && update.status === 'checking')} aria-busy={update.downloading}>
       <span className="settings-row-icon" aria-hidden>
         <Download size={21} />
       </span>

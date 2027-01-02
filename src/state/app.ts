@@ -23,6 +23,7 @@ export type AndroidUpdateStatus = 'unsupported' | 'idle' | 'checking' | 'availab
 export interface AndroidUpdateState {
   supported: boolean;
   status: AndroidUpdateStatus;
+  downloading: boolean;
   installedVersionCode: number | null;
   installedVersionName: string | null;
   latestRelease: AndroidReleaseInfo | null;
@@ -54,6 +55,7 @@ export const useApp = create<AppState>()(() => ({
   androidUpdate: {
     supported: false,
     status: 'unsupported',
+    downloading: false,
     installedVersionCode: null,
     installedVersionName: null,
     latestRelease: null,

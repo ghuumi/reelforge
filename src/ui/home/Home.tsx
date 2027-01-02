@@ -514,8 +514,8 @@ export function AndroidUpdateNotice({ update }: { update: AndroidUpdateState }) 
       <div className="body">
         <b>Android update available</b>
         <p>Version {release.versionName} is ready. You're using {update.installedVersionName}. Download it, then tap Install.</p>
-        <button className="secondary-btn" onClick={download}>
-          Download update
+        <button className="secondary-btn" onClick={download} disabled={update.downloading} aria-busy={update.downloading}>
+          {update.downloading ? 'Downloading update…' : 'Download update'}
         </button>
       </div>
     </div>

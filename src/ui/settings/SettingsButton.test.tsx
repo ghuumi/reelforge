@@ -102,6 +102,7 @@ describe('home settings', () => {
     const update: AndroidUpdateState = {
       supported: true,
       status: 'available',
+      downloading: false,
       installedVersionCode: 123,
       installedVersionName: '1.123',
       latestRelease: release,
@@ -121,6 +122,7 @@ describe('home settings', () => {
     const update: AndroidUpdateState = {
       supported: true,
       status: 'checking',
+      downloading: false,
       installedVersionCode: 123,
       installedVersionName: '1.123',
       latestRelease: release,
@@ -132,10 +134,35 @@ describe('home settings', () => {
     expect(settings).not.toContain('disabled=""');
   });
 
+  it('shows a disabled busy download on Home and in Settings', () => {
+    const update: AndroidUpdateState = {
+      supported: true,
+      status: 'checking',
+      downloading: true,
+      installedVersionCode: 123,
+      installedVersionName: '1.123',
+      latestRelease: release,
+      checkedAt: Date.parse(release.builtAt),
+    };
+    for (const html of [
+      renderToStaticMarkup(<AndroidUpdateNotice update={update} />),
+      renderToStaticMarkup(<AndroidUpdateRow update={update} />),
+    ]) {
+      expect(html).toContain('Downloading update…');
+      expect(html).toContain('disabled=""');
+      expect(html).toContain('aria-busy="true"');
+    }
+
+    const withoutRelease = renderToStaticMarkup(<AndroidUpdateRow update={{ ...update, latestRelease: null }} />);
+    expect(withoutRelease).toContain('Downloading update…');
+    expect(withoutRelease).toContain('disabled=""');
+  });
+
   it('keeps an already validated release actionable after an offline refresh error', () => {
     const update: AndroidUpdateState = {
       supported: true,
       status: 'error',
+      downloading: false,
       installedVersionCode: 123,
       installedVersionName: '1.123',
       latestRelease: release,
@@ -149,6 +176,7 @@ describe('home settings', () => {
     const update: AndroidUpdateState = {
       supported: true,
       status: 'checking',
+      downloading: false,
       installedVersionCode: 123,
       installedVersionName: '1.123',
       latestRelease: null,
@@ -162,6 +190,7 @@ describe('home settings', () => {
     const update: AndroidUpdateState = {
       supported: true,
       status: 'current',
+      downloading: false,
       installedVersionCode: release.versionCode,
       installedVersionName: release.versionName,
       latestRelease: release,
