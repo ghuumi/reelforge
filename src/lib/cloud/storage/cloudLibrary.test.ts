@@ -9,6 +9,8 @@ import {
 import { microsoftStorageHeaders, restoreMicrosoftSession, signInMicrosoft, signOutMicrosoft, supportsMicrosoftStorage } from '../authentication/azureIdentity';
 import { CLOUD_STORAGE_KEY, disconnectCloudStorage, parseAzureContainerUrl, readCloudConnection, restoreCloudConnection, saveCloudConnection } from './cloudStorage';
 
+const harness = vi.hoisted(() => ({ native: false }));
+
 vi.mock('../authentication/azureIdentity', () => ({
   supportsMicrosoftStorage: vi.fn(() => true),
   signInMicrosoft: vi.fn(async () => {}),
@@ -17,7 +19,10 @@ vi.mock('../authentication/azureIdentity', () => ({
   restoreMicrosoftSession: vi.fn(async () => null),
   microsoftStorageHeaders: vi.fn(async () => ({ Authorization: 'Bearer broker-only-token' })),
 }));
-vi.mock('../../shared/util', async (original) => ({ ...await original<typeof import('../../shared/util')>(), isNativeApp: () => false }));
+vi.mock('../../shared/util', async (original) => ({
+  ...await original<typeof import('../../shared/util')>(),
+  isNativeApp: () => harness.native,
+}));
 const settings = {
   tenantId: '11111111-1111-4111-8111-111111111111',
   clientId: '22222222-2222-4222-8222-222222222222',
@@ -43,6 +48,7 @@ const storage = {
 };
 const http = vi.fn<typeof fetch>();
 beforeEach(async () => {
+  harness.native = false;
   vi.stubGlobal('localStorage', storage);
   const session = new Map<string, string>();
   const sessionStorage = { getItem: (key: string) => session.get(key) ?? null, setItem: (key: string, value: string) => { session.set(key, value); }, removeItem: (key: string) => { session.delete(key); } };
@@ -160,6 +166,7 @@ describe('shared library setup', () => {
     expect(http).not.toHaveBeenCalled();
   });
   it('keeps an older direct SAS available when a shared library connects and disconnects', async () => {
+    harness.native = true;
     const sas = 'https://old.blob.core.windows.net/backups?se=2099-01-01T00%3A00%3A00Z&sr=c&sp=rcwl&sig=old';
     const direct = saveCloudConnection(parseAzureContainerUrl(sas), true);
     trustLibrarySettings(settings);

@@ -20,7 +20,7 @@ import { supportsMicrosoftStorage } from '../../../lib/cloud/authentication/azur
 import { holdWakeLock, pickFiles } from '../../../lib/platform/device';
 import { errorMessage } from '../../../lib/shared/errors';
 import { haptic } from '../../../lib/platform/haptics';
-import { formatBytes } from '../../../lib/shared/util';
+import { formatBytes, isNativeApp } from '../../../lib/shared/util';
 import { toast } from '../../../state/editor/store';
 import { Progress, Sheet, Toggle } from '../../shared/common';
 
@@ -55,6 +55,7 @@ const detailsOf = (saved: RememberedMicrosoftSettings | null) =>
 
 /** Connects an Azure Blob container, opens its file explorer, and exposes explicit, cancellable file uploads. */
 export function DirectStorageAccountSheet({ onClose, onBrowse }: Props) {
+  const native = isNativeApp();
   const [connection, setConnection] = useState<AzureBlobConnection | null>(() => readCloudConnection());
   const [method, setMethod] = useState<'microsoft' | 'sas'>(() => supportsMicrosoftStorage() ? 'microsoft' : 'sas');
   // Microsoft details from the last time they were remembered, offered as a one-tap sign-in.
@@ -104,7 +105,7 @@ export function DirectStorageAccountSheet({ onClose, onBrowse }: Props) {
       } else {
         const parsed = parseAzureContainerUrl(sasUrl);
         await testCloudConnection(parsed, abort.signal);
-        next = saveCloudConnection(parsed, remember);
+        next = saveCloudConnection(parsed, native && remember);
       }
       if (mounted.current) {
         setConnection(next);
@@ -321,15 +322,20 @@ export function DirectStorageAccountSheet({ onClose, onBrowse }: Props) {
             />
           </label>}
 
-          <Toggle
-            checked={remember}
-            onChange={setRemember}
-            disabled={!!busy}
-            label={method === 'microsoft' ? 'Stay signed in' : 'Remember on this device'}
-            hint={method === 'microsoft'
-              ? `${quick ? '' : 'Remembers these details, and '}Reelly? reconnects by itself when it opens. Android encrypts the sign-in on this phone; Disconnect removes it.`
-              : 'Otherwise the connection lasts only for this app session.'}
-          />
+          {(method === 'microsoft' || native) && (
+            <Toggle
+              checked={remember}
+              onChange={setRemember}
+              disabled={!!busy}
+              label={method === 'microsoft' ? 'Stay signed in' : 'Remember on this Android device'}
+              hint={method === 'microsoft'
+                ? `${quick ? '' : 'Remembers these details, and '}Reelly? reconnects by itself when it opens. Android encrypts the sign-in on this phone; Disconnect removes it.`
+                : 'Otherwise the connection lasts only until the Android app closes.'}
+            />
+          )}
+          {method === 'sas' && !native && (
+            <p className="note">For your protection, browsers keep this SAS only while this page stays open. Reloading or closing the page removes it.</p>
+          )}
 
           {method === 'microsoft' ? (!quick && (
             <div className="storage-help">
@@ -347,7 +353,7 @@ export function DirectStorageAccountSheet({ onClose, onBrowse }: Props) {
           )) : <div className="storage-help">
             <b>Use a limited container SAS</b>
             <p>In Azure, generate the URL for one existing container with Read, Create and Write permissions. Add List too if you want to browse its files in Reelly?. Do not paste an account key.</p>
-            <p>The signed URL is never included in a Reelly? backup. If you remember it, anyone who can access this app's local site data may be able to use it until it expires.</p>
+            <p>The signed URL is never included in a Reelly? backup. In a browser it is kept only in this page's memory; Android can remember it on the device when you explicitly choose that.</p>
             <details>
               <summary>Browser upload requirements</summary>
               <p>

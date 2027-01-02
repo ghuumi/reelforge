@@ -16,6 +16,17 @@ export function buildId(env: { GITHUB_SHA?: string } = process.env): string {
   return commit || 'dev';
 }
 
+export type AndroidEdition = 'stable' | 'experimental';
+
+/** Selects the Android package-owned storage identity without changing feature availability. */
+export function androidEdition(env: { REELFORGE_ANDROID_EDITION?: string } = process.env): AndroidEdition {
+  const edition = env.REELFORGE_ANDROID_EDITION || 'stable';
+  if (edition !== 'stable' && edition !== 'experimental') {
+    throw new Error(`REELFORGE_ANDROID_EDITION must be "stable" or "experimental", not "${edition}".`);
+  }
+  return edition;
+}
+
 // The Experimental features section (src/experimental) goes only into Reelly? Experimental, built with
 // `--mode experimental`. Every other build, the public website and APK included, gets src/experimental/off.ts for
 // `@experimental`, and experimentalOnly() stops it if any other file from that folder would still end up in it.
@@ -93,7 +104,10 @@ function legacyExport(): Plugin {
 
 export default defineConfig(({ mode }) => ({
   base: BASE,
-  define: { __BUILD_ID__: JSON.stringify(buildId()) },
+  define: {
+    __BUILD_ID__: JSON.stringify(buildId()),
+    __ANDROID_EDITION__: JSON.stringify(androidEdition()),
+  },
   resolve: {
     alias: [
       {

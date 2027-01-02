@@ -15,10 +15,13 @@ describe('download count carried across releases', () => {
   const workflow = read('.github/workflows/android.yml');
   const publish = workflow.slice(workflow.indexOf('- name: Publish the "Latest Android app" release'));
 
-  it('asks the script for the old release count and puts it in the new notes', () => {
-    expect(publish).toContain('node scripts/download-stats.mjs bank');
+  it('reads the old release count marker and puts it in the new notes without running repository code', () => {
+    expect(publish).toContain(`jq -r '.body // ""'`);
+    expect(publish).toContain('.download_count // 0');
+    expect(publish).toContain('banked + live');
+    expect(publish).not.toContain('node scripts/download-stats.mjs bank');
     expect(publish).toContain('--notes-file "$RUNNER_TEMP/release-notes.md"');
-    expect(publish.indexOf('download-stats.mjs bank')).toBeLessThan(publish.indexOf('gh release delete'));
+    expect(publish.indexOf(`jq -r '.body // ""'`)).toBeLessThan(publish.indexOf('gh release delete'));
   });
 
   it('lets a run on main finish instead of cancelling it half way through the swap', () => {
@@ -74,7 +77,7 @@ describe('APK version code and checksum', () => {
     const apkJob = workflow.slice(workflow.indexOf('\n  apk:\n'));
     expect(apkJob).not.toContain('github.run_number');
     expect(apkJob).toContain('VERSION_CODE: ${{ env.APP_VERSION_CODE }}');
-    expect(apkJob).toContain('VERSION_CODE: ${{ needs.apk.outputs.version_code }}');
+    expect(apkJob).toContain('VERSION_CODE: ${{ needs.sign.outputs.version_code }}');
     expect(experimental).not.toContain('github.run_number');
     expect(experimental).toContain('--argjson versionCode "$APP_VERSION_CODE"');
   });

@@ -2,7 +2,7 @@
 //
 //   node scripts/download-stats.mjs report          total, daily numbers and the last finished week
 //   node scripts/download-stats.mjs snapshot ...    what the "Download stats" workflow runs every day
-//   node scripts/download-stats.mjs bank [file]     what the Android workflow runs before it replaces the release
+//   node scripts/download-stats.mjs bank [file]     manual equivalent of the protected workflow's marker handoff
 //
 // GitHub only keeps a running total for each release file, and the Android workflow replaces the release on
 // every build, which starts that total again at zero. Two things make the numbers last:

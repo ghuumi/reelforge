@@ -16,7 +16,7 @@ import {
   retainNativeAutomaticBackups,
   type AutomaticBackupArchive,
 } from './autoBackupRetention';
-import { nativeBackupDirectoryForMode } from '../platform/nativePaths';
+import { nativeBackupDirectoryForEdition } from '../platform/nativePaths';
 
 const fake = vi.hoisted(() => ({
   nativeEntries: [] as { name: string; type: 'file' | 'directory'; mtime: number }[],
@@ -101,8 +101,8 @@ describe('automatic backup ownership', () => {
   });
 
   it('scopes Android backup directories to the installed package edition', () => {
-    expect(nativeBackupDirectoryForMode('production')).toBe('ReelForge/Backups/io.github.monicariverawork.reelforge');
-    expect(nativeBackupDirectoryForMode('experimental')).toBe('ReelForge/Backups/io.github.monicariverawork.reelforge.experimental');
+    expect(nativeBackupDirectoryForEdition('stable')).toBe('ReelForge/Backups/io.github.monicariverawork.reelforge');
+    expect(nativeBackupDirectoryForEdition('experimental')).toBe('ReelForge/Backups/io.github.monicariverawork.reelforge.experimental');
   });
 
   it('rotates through three exact Azure slots without needing list or delete access', () => {

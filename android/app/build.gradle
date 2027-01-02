@@ -20,7 +20,7 @@ android {
     }
     signingConfigs {
         release {
-            // Set by CI from the repository's signing secrets (or a one-off key outside main); see .github/workflows/android.yml.
+            // Set only in a protected signing job; untrusted builds leave the APK unsigned.
             def ks = System.getenv("ANDROID_KEYSTORE_FILE")
             if (ks) {
                 storeFile file(ks)
@@ -32,7 +32,8 @@ android {
     }
     buildTypes {
         release {
-            signingConfig System.getenv("ANDROID_KEYSTORE_FILE") ? signingConfigs.release : signingConfigs.debug
+            // Release artifacts are unsigned unless a protected job supplies the permanent key.
+            signingConfig System.getenv("ANDROID_KEYSTORE_FILE") ? signingConfigs.release : null
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }
@@ -46,6 +47,11 @@ android {
             versionNameSuffix "-experimental"
             // The Capacitor libraries only have debug and release.
             matchingFallbacks = ['release']
+        }
+    }
+    applicationVariants.all { variant ->
+        variant.outputs.all {
+            outputFileName = "app-${variant.buildType.name}.apk"
         }
     }
 }

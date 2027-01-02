@@ -59,6 +59,8 @@ class MemoryStorage {
   removeItem(key: string) { this.values.delete(key); }
 }
 
+const native = () => ({ isNativePlatform: () => true });
+
 beforeEach(() => {
   const sessionStorage = new MemoryStorage();
   const localStorage = new MemoryStorage();
@@ -311,7 +313,7 @@ describe('Azure container connections', () => {
     const events = new EventTarget();
     const sessionStorage = new MemoryStorage();
     const localStorage = new MemoryStorage();
-    Object.assign(events, { sessionStorage, localStorage });
+    Object.assign(events, { sessionStorage, localStorage, Capacitor: native() });
     vi.stubGlobal('window', events);
     vi.stubGlobal('sessionStorage', sessionStorage);
     vi.stubGlobal('localStorage', localStorage);
@@ -342,7 +344,7 @@ describe('Azure container connections', () => {
     const events = new EventTarget();
     const sessionStorage = new MemoryStorage();
     const localStorage = new MemoryStorage();
-    Object.assign(events, { sessionStorage, localStorage });
+    Object.assign(events, { sessionStorage, localStorage, Capacitor: native() });
     vi.stubGlobal('window', events);
     vi.stubGlobal('sessionStorage', sessionStorage);
     vi.stubGlobal('localStorage', localStorage);
@@ -372,6 +374,7 @@ describe('Azure container connections', () => {
     const events = new EventTarget();
     const sessionStorage = new MemoryStorage();
     const localStorage = new MemoryStorage();
+    Object.assign(events, { Capacitor: native() });
     Object.defineProperties(events, {
       localStorage: { configurable: true, get: () => { throw new Error('blocked'); } },
       sessionStorage: { configurable: true, value: sessionStorage },
@@ -408,6 +411,7 @@ describe('Azure container connections', () => {
     Object.assign(events, {
       sessionStorage,
       localStorage,
+      Capacitor: native(),
     });
     vi.stubGlobal('window', events);
 
@@ -450,10 +454,10 @@ describe('Azure container connections', () => {
     expect(() => parseAzureContainerUrl(url)).toThrow(message);
   });
 
-  it('stores session connections separately from explicitly remembered connections', async () => {
+  it('stores Android session connections separately from explicitly remembered connections', async () => {
     const sessionStorage = new MemoryStorage();
     const localStorage = new MemoryStorage();
-    vi.stubGlobal('window', { sessionStorage, localStorage });
+    vi.stubGlobal('window', { sessionStorage, localStorage, Capacitor: native() });
     vi.stubGlobal('sessionStorage', sessionStorage);
     vi.stubGlobal('localStorage', localStorage);
     const connection = parseAzureContainerUrl(SAS);
@@ -472,6 +476,27 @@ describe('Azure container connections', () => {
     expect(readCloudConnection()).toBeNull();
   });
 
+  it('keeps browser SAS credentials in memory only even when remember was requested', () => {
+    const connection = parseAzureContainerUrl(SAS);
+
+    const saved = saveCloudConnection(connection, true);
+
+    expect(saved.remembered).toBe(false);
+    expect(readCloudConnection()).toEqual(saved);
+    expect(sessionStorage.getItem(CLOUD_STORAGE_KEY)).toBeNull();
+    expect(localStorage.getItem(CLOUD_STORAGE_KEY)).toBeNull();
+  });
+
+  it('does not read a SAS left by an older browser version', () => {
+    localStorage.setItem(CLOUD_STORAGE_KEY, JSON.stringify({
+      version: 1,
+      connection: parseAzureContainerUrl(SAS),
+    }));
+
+    expect(readCloudConnection()).toBeNull();
+    expect(localStorage.getItem(CLOUD_STORAGE_KEY)).toBeNull();
+  });
+
   it('uses a saved SAS instead of a Microsoft connection restored first', async () => {
     vi.mocked(supportsMicrosoftStorage).mockReturnValueOnce(true);
     vi.mocked(restoreMicrosoftSession).mockResolvedValueOnce({ ...MICROSOFT, kept: true });
@@ -487,13 +512,16 @@ describe('Azure container connections', () => {
   it('discards an expired remembered connection', () => {
     const sessionStorage = new MemoryStorage();
     const localStorage = new MemoryStorage();
-    vi.stubGlobal('window', { sessionStorage, localStorage });
+    vi.stubGlobal('window', { sessionStorage, localStorage, Capacitor: native() });
     vi.stubGlobal('sessionStorage', sessionStorage);
     vi.stubGlobal('localStorage', localStorage);
     // Each clock is explicit so the test never depends on the date it runs on.
     const stored = {
       version: 1,
-      connection: parseAzureContainerUrl(SAS.replace(FUTURE, '2027-01-01T00%3A00%3A00Z'), Date.parse('2026-06-01T00:00:00Z')),
+      connection: parseAzureContainerUrl(
+        SAS.replace(FUTURE, '2027-01-01T00%3A00%3A00Z'),
+        Date.parse('2026-06-01T00:00:00Z'),
+      ),
     };
     localStorage.setItem(CLOUD_STORAGE_KEY, JSON.stringify(stored));
 
