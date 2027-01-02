@@ -21,7 +21,7 @@ describes how those contracts cooperate.
 | --- | --- | --- |
 | Timeline domain helpers | `editor/defaults.ts`, `editor/layout.ts`, `editor/clip.ts` | Construct projects/items and apply timing, lane, trim, split, crop and clip-range rules |
 | Persistence | `db.ts`, `backup/backup.ts`, `backup/backupStore.ts`, `backup/backupReminder.ts`, `backup/autoBackupSettings.ts`, `backup/autoBackupRetention.ts`, `backup/backupActivity.ts`, `backup/autoBackup.ts`, `build.ts` | IndexedDB schema, portable backup container and merge restore, live preference adapter, update reminders, and foreground scheduled backups with bounded retention |
-| Cloud storage | `cloud/storage/cloudStorage.ts`, `cloud/transfers/cloudBrowse.ts`, `cloud/transfers/cloudTransfer.ts`, `cloud/authentication/azureIdentity.ts` | Connect an Azure container through Android Microsoft sign-in or a limited SAS, manage opt-in storage lifetime, upload block blobs, list the container as folders and files, download with progress and prepare a selection for saving or a new project, all with cancellation |
+| Cloud storage | `cloud/storage/cloudStorage.ts`, `cloud/storage/cloudLibrary.ts`, `cloud/transfers/cloudBrowse.ts`, `cloud/transfers/cloudTransfer.ts`, `cloud/transfers/cloudActivity.ts`, `cloud/authentication/azureIdentity.ts` | Connect direct Azure or the shared library, upload/list/download with scoped credentials and cancellation, filter `read`/`unread` activity, and prepare a selection for saving or a new project |
 | Media | `media.ts`, `library/library.ts` | Probe/import bytes, cache decoded resources, generate thumbnails/waveforms, capture frames and expose saved clips as project assets |
 | Text/appearance | `editor/text.ts`, `effects/filters.ts`, `effects/color.ts`, `effects/background.ts` | Shared typography rasterization, presets/effects, WCAG color math and background-removal migration |
 | Device/browser glue | `platform/device.ts`, `platform/native.ts`, `platform/haptics.ts`, `navigation/overlay.ts`, `navigation/back.ts` | File/share/filesystem, keyboard and wake-lock behavior, Capacitor networking, tactile feedback and modal history |
@@ -627,10 +627,9 @@ stream URLs or downloaded media.
 `openStudio`, `openCamera`, `openCloud` and `openNewsroom` append hash entries
 and mark them as eligible for a one-step history return; routes opened directly
 fall back to hash replacement. `openProject(id, { replace: true })` swaps the
-current entry instead. The camera and the cloud explorer use it because they
-exist only to make a project, so leaving the editor goes Home rather than back
-to a used-up recording or list. The Newsroom's desk is worth coming back to, so
-it opens its show in the editor without `replace`. A sheet's history entry is the
+current entry instead; the camera uses that because leaving should go Home rather
+than back to a recording screen. Cloud files and the Newsroom push the editor route
+without `replace`, so Back returns to the prior list or desk. A sheet's history entry is the
 one a replace would take, so callers close sheets and await `afterClosing()`
 before navigating.
 

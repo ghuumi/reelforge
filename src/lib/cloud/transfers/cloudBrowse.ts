@@ -5,6 +5,7 @@
  */
 import type { CloudEntry, CloudFile } from '../storage/cloudStorage';
 import { numberedName, safeFileName, splitExtension } from '../../shared/util';
+import { CloudReadState } from './cloudActivity';
 
 export type FileKind = 'video' | 'image' | 'audio' | 'other';
 /** Which files the type chips keep. Folders always stay so you can keep navigating. */
@@ -127,12 +128,23 @@ function fileDay(file: CloudFile): string | null {
 /** Matches name, type and dates. Video dates come from camera names, never upload times; folders ignore type and dates. */
 export function filterEntries(
   entries: CloudEntry[],
-  filter: { query: string; kind: KindFilter; range?: DayRange | null },
+  filter: {
+    query: string;
+    kind: KindFilter;
+    range?: DayRange | null;
+    readState?: CloudReadState | null;
+    readStateOf?: (file: CloudFile) => CloudReadState;
+  },
 ): CloudEntry[] {
   const query = filter.query.trim().toLowerCase();
   const range = filter.range;
   return entries.filter((entry) => {
     if (query && !labelOf(entry).toLowerCase().includes(query)) return false;
+    if (
+      entry.kind === 'file'
+      && filter.readState
+      && (filter.readStateOf?.(entry) ?? CloudReadState.Unread) !== filter.readState
+    ) return false;
     if (range && entry.kind === 'file') {
       const day = fileDay(entry);
       if (day === null || day < range.from || day > range.to) return false;

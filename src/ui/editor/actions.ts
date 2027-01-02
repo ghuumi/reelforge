@@ -46,6 +46,7 @@ import {
 } from '../../lib/editor/layout';
 import { importClip } from '../../lib/library/library';
 import { captureFrame, getAsset, getBlob, getImage, importFiles, kindOf } from '../../lib/media';
+import { afterClosing } from '../../lib/navigation/back';
 import { openProject } from '../../lib/navigation/route';
 import { clamp, formatClock, safeFileName, uid } from '../../lib/shared/util';
 import { duration, now, pause, seek } from '../../state/editor/runtime';
@@ -132,6 +133,7 @@ export async function startProject(files: File[], opts: StartProjectOptions = {}
     return false;
   }
   void requestPersistence();
+  await afterClosing();
   setPendingImport(p.id, files, undefined, opts.speeds, opts.cloudActivityKeys, opts.removals);
   openProject(p.id, { replace: opts.replace });
   return true;

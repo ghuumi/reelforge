@@ -515,15 +515,17 @@ describe('Azure container connections', () => {
     vi.stubGlobal('window', { sessionStorage, localStorage, Capacitor: native() });
     vi.stubGlobal('sessionStorage', sessionStorage);
     vi.stubGlobal('localStorage', localStorage);
-    const expired = {
+    // Each clock is explicit so the test never depends on the date it runs on.
+    const stored = {
       version: 1,
       connection: parseAzureContainerUrl(
         SAS.replace(FUTURE, '2027-01-01T00%3A00%3A00Z'),
-        Date.parse('2026-01-01T00:00:00Z'),
+        Date.parse('2026-06-01T00:00:00Z'),
       ),
     };
-    localStorage.setItem(CLOUD_STORAGE_KEY, JSON.stringify(expired));
+    localStorage.setItem(CLOUD_STORAGE_KEY, JSON.stringify(stored));
 
+    expect(readCloudConnection(Date.parse('2026-12-01T00:00:00Z'))).toMatchObject({ remembered: true });
     expect(readCloudConnection(Date.parse('2028-01-01T00:00:00Z'))).toBeNull();
     expect(localStorage.getItem(CLOUD_STORAGE_KEY)).toBeNull();
   });

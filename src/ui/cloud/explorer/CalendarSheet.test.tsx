@@ -2,6 +2,7 @@ import { Children, isValidElement, type ReactElement, type ReactNode } from 'rea
 import { beforeEach, expect, it, vi } from 'vitest';
 import { CalendarSheet } from './CalendarSheet';
 import type { DayRange } from '../../../lib/cloud/transfers/cloudBrowse';
+import type { CloudReadState } from '../../../lib/cloud/transfers/cloudActivity';
 
 const harness = vi.hoisted(() => ({ state: [] as unknown[], cursor: 0 }));
 vi.mock('react', async (original) => ({
@@ -20,6 +21,9 @@ interface Props {
   children?: ReactNode;
   onClick?: () => void;
   'aria-pressed'?: boolean;
+  type?: string;
+  checked?: boolean;
+  onChange?: (event: { target: { checked: boolean } }) => void;
 }
 const text = (node: ReactNode): string => {
   let result = '';
@@ -30,14 +34,17 @@ const text = (node: ReactNode): string => {
   return result;
 };
 const onChange = vi.fn();
+const onReadStateChange = vi.fn();
 const onClose = vi.fn();
-function render(value: DayRange | null = null) {
+let latest: ReactElement<Props>[] = [];
+function render(value: DayRange | null = null, readState: CloudReadState | null = 'unread') {
   harness.cursor = 0;
   const nodes: ReactElement<Props>[] = [];
   const visit = (node: ReactNode) => Children.forEach(node, (child) => {
     if (isValidElement<Props>(child)) { nodes.push(child); visit(child.props.children); }
   });
-  visit(CalendarSheet({ value, onChange, onClose }));
+  visit(CalendarSheet({ value, readState, onChange, onReadStateChange, onClose }));
+  latest = nodes;
   return (label: string) => {
     const button = nodes.find((node) => node.type === 'button' && text(node) === label);
     if (!button) throw new Error(`Missing button ${label}`);
@@ -58,6 +65,7 @@ it('defaults to exactly one day even after tapping a different day', () => {
   expect(selected.from).toBe(selected.to);
   expect(selected.from.endsWith('-12')).toBe(true);
   expect(onClose).toHaveBeenCalledOnce();
+  expect(onReadStateChange).toHaveBeenCalledWith('unread');
 });
 
 it('preserves date ranges and collapses to one day when switching modes', () => {
@@ -76,6 +84,16 @@ it('allows a date span in reverse order and clearing the date filter', () => {
   const selected: DayRange = onChange.mock.calls[0][0];
   expect(selected.from.endsWith('-10')).toBe(true);
   expect(selected.to.endsWith('-12')).toBe(true);
-  render()('Clear dates').onClick?.();
+  render()('Clear filters').onClick?.();
   expect(onChange).toHaveBeenLastCalledWith(null);
+  expect(onReadStateChange).toHaveBeenLastCalledWith(null);
+});
+
+it('translates the View Unread checkbox directly into the cloud read-state enum', () => {
+  render();
+  const checkbox = latest.find((node) => node.type === 'input' && node.props.type === 'checkbox');
+  expect(checkbox?.props.checked).toBe(true);
+  checkbox?.props.onChange?.({ target: { checked: false } });
+  render()('Apply').onClick?.();
+  expect(onReadStateChange).toHaveBeenCalledWith(null);
 });
