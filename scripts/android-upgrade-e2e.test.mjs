@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import sharp from 'sharp';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  DevTools, notRespondingWait, openRecoveredVideo, parseApkSigner, pickerButton, retry, verifyNativeReleaseBridge,
+  DevTools, notRespondingWait, openRecoveredVideo, parseApkSigner, pickerButton, requestsInstallPackages, retry, verifyNativeReleaseBridge,
 } from './android-upgrade-e2e.mjs';
 
 vi.mock('node:child_process', () => ({ execFileSync: vi.fn() }));
@@ -46,6 +46,13 @@ describe('the upgrade test’s WebView DevTools connection', () => {
     const fingerprint = 'a'.repeat(64);
     const signer = (number, digest) => `Signer #${number} certificate SHA-256 digest: ${digest}\n`;
     const packageName = 'io.github.monicariverawork.reelforge.experimental';
+
+    it('checks requested installer permission rather than unrelated package details', () => {
+      const dump = '  requested permissions:\n    example.permission.CUSTOM\n    android.permission.INTERNET\n    android.permission.REQUEST_INSTALL_PACKAGES\n  install permissions:\n';
+      expect(requestsInstallPackages(dump)).toBe(true);
+      expect(requestsInstallPackages(dump.replace('    android.permission.REQUEST_INSTALL_PACKAGES\n', ''))).toBe(false);
+      expect(() => requestsInstallPackages('  install permissions:\n    android.permission.REQUEST_INSTALL_PACKAGES: granted=true\n')).toThrow(/no requested permissions/);
+    });
 
     it('reads one APK certificate fingerprint and rejects missing, malformed or multiple signers', () => {
       expect(parseApkSigner(signer(1, fingerprint.toUpperCase()))).toBe(fingerprint);

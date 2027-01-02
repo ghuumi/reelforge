@@ -160,9 +160,76 @@ describe('installing a Stable Android release', () => {
     }));
   });
 
+  it('keeps changed same-version metadata available for a manual retry', async () => {
+    const { checkForAndroidReleaseUpdate, openAndroidReleaseDownload } = await import('./releaseFeed');
+    const { nativeFetch } = await import('../platform/native');
+    const { useApp } = await import('../../state/app');
+    await checkForAndroidReleaseUpdate(true);
+    const release = useApp.getState().androidUpdate.latestRelease!;
+    vi.mocked(nativeFetch).mockResolvedValueOnce(new Response(JSON.stringify({
+      ...release, packageName: 'io.github.monicariverawork.reelforge', fileName: 'ReelForge.apk',
+      sha256: 'd'.repeat(64),
+    })));
+    const error = Object.assign(new Error('APK replaced'), { code: 'RELEASE_VALIDATION_FAILED' });
+    fake.install.mockRejectedValueOnce(error);
+    const fetches = vi.mocked(nativeFetch).mock.calls.length;
+
+    await expect(openAndroidReleaseDownload(release)).rejects.toBe(error);
+    expect(nativeFetch).toHaveBeenCalledTimes(fetches + 1);
+    expect(fake.install).toHaveBeenCalledTimes(1);
+    expect(useApp.getState().androidUpdate).toMatchObject({
+      status: 'available',
+      latestRelease: { versionCode: release.versionCode, sha256: 'd'.repeat(64) },
+    });
+
+    const refreshed = useApp.getState().androidUpdate.latestRelease!;
+    await expect(openAndroidReleaseDownload(refreshed)).resolves.toBeUndefined();
+    expect(fake.install).toHaveBeenCalledTimes(2);
+    expect(fake.install).toHaveBeenLastCalledWith(refreshed);
+  });
+
+  it('keeps a changed lower-version release available when it is still newer than installed', async () => {
+    const { checkForAndroidReleaseUpdate, openAndroidReleaseDownload } = await import('./releaseFeed');
+    const { nativeAppInfo, nativeFetch } = await import('../platform/native');
+    const { useApp } = await import('../../state/app');
+    vi.mocked(nativeAppInfo).mockResolvedValueOnce({
+      packageName: 'io.github.monicariverawork.reelforge',
+      versionCode: 122,
+      versionName: '1.122',
+      certSha256: 'c'.repeat(64),
+    });
+    await checkForAndroidReleaseUpdate(true);
+    const release = useApp.getState().androidUpdate.latestRelease!;
+    vi.mocked(nativeFetch).mockResolvedValueOnce(new Response(JSON.stringify({
+      ...release,
+      packageName: 'io.github.monicariverawork.reelforge',
+      fileName: 'ReelForge.apk',
+      versionCode: 123,
+      versionName: '1.123',
+      sha256: 'd'.repeat(64),
+    })));
+    const error = Object.assign(new Error('APK replaced'), { code: 'RELEASE_VALIDATION_FAILED' });
+    fake.install.mockRejectedValueOnce(error);
+    const fetches = vi.mocked(nativeFetch).mock.calls.length;
+
+    await expect(openAndroidReleaseDownload(release)).rejects.toBe(error);
+    expect(nativeFetch).toHaveBeenCalledTimes(fetches + 1);
+    expect(fake.install).toHaveBeenCalledTimes(1);
+    expect(useApp.getState().androidUpdate).toMatchObject({
+      status: 'available',
+      installedVersionCode: 122,
+      latestRelease: { versionCode: 123, sha256: 'd'.repeat(64) },
+    });
+
+    const refreshed = useApp.getState().androidUpdate.latestRelease!;
+    await expect(openAndroidReleaseDownload(refreshed)).resolves.toBeUndefined();
+    expect(fake.install).toHaveBeenCalledTimes(2);
+    expect(fake.install).toHaveBeenLastCalledWith(refreshed);
+  });
+
   it.each([
-    { versionCode: 124, sha256: 'd'.repeat(64), certSha256: 'c'.repeat(64) },
     { versionCode: 123, sha256: 'd'.repeat(64), certSha256: 'c'.repeat(64) },
+    { versionCode: 124, sha256: 'b'.repeat(64), certSha256: 'c'.repeat(64) },
     { versionCode: 125, sha256: 'b'.repeat(64), certSha256: 'c'.repeat(64) },
     { versionCode: 125, sha256: 'd'.repeat(64), certSha256: 'e'.repeat(64) },
   ])('does not retry rejected or non-newer metadata: %j', async candidate => {

@@ -23,6 +23,24 @@ const adbQuiet = (...argv) => {
   }
 };
 
+export function requestsInstallPackages(packageDump) {
+  const lines = packageDump.split('\n');
+  const start = lines.findIndex(line => /^\s*requested permissions:\s*$/.test(line));
+  if (start < 0) throw new Error('Package dump has no requested permissions section.');
+  const indent = lines[start].match(/^[ \t]*/)[0].length;
+  for (const line of lines.slice(start + 1)) {
+    if (!line.trim()) continue;
+    if (line.match(/^[ \t]*/)[0].length <= indent) break;
+    if (line.trim() === 'android.permission.REQUEST_INSTALL_PACKAGES') return true;
+  }
+  return false;
+}
+
+function verifyInstallPermission(packageName, expected) {
+  const actual = requestsInstallPackages(adb('shell', 'dumpsys', 'package', packageName));
+  if (actual !== expected) throw new Error(`${packageName} install-package permission: expected ${expected}, got ${actual}.`);
+}
+
 function withTimeout(promise, ms, label) {
   let timer;
   const expired = new Promise((_, reject) => {
@@ -560,6 +578,7 @@ async function verifyFolderRecovery(stableApk) {
   const stable = new App('io.github.monicariverawork.reelforge');
   adb('install', stableApk);
   try {
+    verifyInstallPermission(stable.packageName, true);
     await stable.start();
     const before = await readState(stable);
     if (before.project || before.media || before.clip) throw new Error('Expected an empty Stable install before granting access.');
@@ -626,6 +645,7 @@ async function main(args) {
     console.log(`Installing candidate update: ${candidate}`);
     const installCandidate = adbQuiet('install', '-r', candidate);
     if (!installCandidate.ok) throw new Error(`Candidate APK did not install as an update: ${installCandidate.output}`);
+    if (packageName === 'io.github.monicariverawork.reelforge.experimental') verifyInstallPermission(packageName, false);
     await app.start();
     await verifyNativeReleaseBridge(app, candidateApkSigner(candidate));
     const retained = await requireState(app, 'IndexedDB after APK update');

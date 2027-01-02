@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import config from '../../../capacitor.config';
 
@@ -11,6 +11,20 @@ const APP_ID = 'io.github.monicariverawork.reelforge';
 const JAVA_DIR = `android/app/src/main/java/${APP_ID.replace(/\./g, '/')}`;
 
 describe('Android update identity', () => {
+  it('requests APK installation only for the Stable release build', () => {
+    const sharedManifest = read('android/app/src/main/AndroidManifest.xml');
+    const releaseManifest = read('android/app/src/release/AndroidManifest.xml');
+    const experimentalManifestPath = 'android/app/src/experimental/AndroidManifest.xml';
+    const experimentalManifest = existsSync(new URL(experimentalManifestPath, root))
+      ? read(experimentalManifestPath)
+      : '';
+    expect(sharedManifest).not.toContain('android.permission.REQUEST_INSTALL_PACKAGES');
+    expect(releaseManifest).toContain('<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />');
+    expect(experimentalManifest).not.toContain('android.permission.REQUEST_INSTALL_PACKAGES');
+    expect(read(`${JAVA_DIR}/ReelForgeSystemPlugin.java`))
+      .toContain('Only the Stable package can install this release.');
+  });
+
   it('keeps one package id everywhere', () => {
     expect(config.appId).toBe(APP_ID);
     const gradle = read('android/app/build.gradle');

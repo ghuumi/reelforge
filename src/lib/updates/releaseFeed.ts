@@ -318,12 +318,12 @@ export async function openAndroidReleaseDownload(release: AndroidReleaseInfo): P
       if (
         !refreshed ||
         refreshed.sha256 === requested.sha256 ||
-        refreshed.versionCode <= requested.versionCode ||
         !isAndroidReleaseNewer(refreshed, state.installedVersionCode ?? 0)
       ) {
         rejectCachedRelease();
         throw error;
       }
+      if (refreshed.versionCode <= requested.versionCode) throw error;
       try {
         await installNativeRelease(refreshed);
       } catch (retryError) {
