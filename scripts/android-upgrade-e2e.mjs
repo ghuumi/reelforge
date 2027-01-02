@@ -31,7 +31,8 @@ export function requestsInstallPackages(packageDump) {
   for (const line of lines.slice(start + 1)) {
     if (!line.trim()) continue;
     if (line.match(/^[ \t]*/)[0].length <= indent) break;
-    if (line.trim() === 'android.permission.REQUEST_INSTALL_PACKAGES') return true;
+    // A listed permission may be followed by flags, as in "android.permission.NAME: restricted=true".
+    if (line.trim().split(/[\s:]/)[0] === 'android.permission.REQUEST_INSTALL_PACKAGES') return true;
   }
   return false;
 }
@@ -398,11 +399,12 @@ async function verifyRecoveryFiles(app) {
   }, 90_000);
 }
 
+// Build-tools 37 labels the certificate with its signature scheme ("V3.0 Signer:"); older releases number the signers.
 export function parseApkSigner(report) {
-  const signers = [...report.matchAll(/^Signer #\d+ certificate SHA-256 digest:[ \t]*([^\r\n]*)/gim)];
+  const signers = [...report.matchAll(/^(?:Signer #\d+|V\d+(?:\.\d+)? Signer:) certificate SHA-256 digest:[ \t]*([^\r\n]*)/gim)];
   const digest = signers[0]?.[1].trim();
   if (signers.length !== 1 || !digest || !/^[0-9a-f]{64}$/i.test(digest)) {
-    throw new Error('The candidate APK must have exactly one valid signing certificate.');
+    throw new Error(`The candidate APK must have exactly one valid signing certificate. apksigner reported:\n${report.trim().slice(0, 2000)}`);
   }
   return digest.toLowerCase();
 }

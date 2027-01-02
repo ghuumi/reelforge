@@ -50,6 +50,7 @@ describe('the upgrade test’s WebView DevTools connection', () => {
     it('checks requested installer permission rather than unrelated package details', () => {
       const dump = '  requested permissions:\n    example.permission.CUSTOM\n    android.permission.INTERNET\n    android.permission.REQUEST_INSTALL_PACKAGES\n  install permissions:\n';
       expect(requestsInstallPackages(dump)).toBe(true);
+      expect(requestsInstallPackages(dump.replace('REQUEST_INSTALL_PACKAGES\n', 'REQUEST_INSTALL_PACKAGES: restricted=false\n'))).toBe(true);
       expect(requestsInstallPackages(dump.replace('    android.permission.REQUEST_INSTALL_PACKAGES\n', ''))).toBe(false);
       expect(() => requestsInstallPackages('  install permissions:\n    android.permission.REQUEST_INSTALL_PACKAGES: granted=true\n')).toThrow(/no requested permissions/);
     });
@@ -60,6 +61,19 @@ describe('the upgrade test’s WebView DevTools connection', () => {
       expect(() => parseApkSigner(signer(1, 'short'))).toThrow(/exactly one valid/);
       expect(() => parseApkSigner(signer(1, fingerprint) + signer(2, fingerprint))).toThrow(/exactly one valid/);
       expect(() => parseApkSigner(signer(1, fingerprint) + signer(2, ''))).toThrow(/exactly one valid/);
+    });
+
+    it('reads the scheme-labelled report of build-tools 37 and shows the report when it cannot read one', () => {
+      const report = (label) => [
+        `${label} certificate DN: CN=E2E`,
+        `${label} certificate SHA-256 digest: ${fingerprint}`,
+        `${label} certificate SHA-1 digest: ${'b'.repeat(40)}`,
+        `${label} certificate MD5 digest: ${'c'.repeat(32)}`,
+      ].join('\r\n');
+      for (const label of ['Signer #1', 'V2 Signer:', 'V3.0 Signer:']) expect(parseApkSigner(report(label))).toBe(fingerprint);
+      expect(() => parseApkSigner(`${report('V2 Signer:')}\r\n${report('V3.0 Signer:')}`)).toThrow(/exactly one valid/);
+      expect(() => parseApkSigner(`WARNING: unexpected format\nSource Stamp Signer certificate SHA-256 digest: ${fingerprint}`))
+        .toThrow(/apksigner reported:\nWARNING: unexpected format/);
     });
 
     it('checks the installed fingerprint and rejects traversal and invalid installer requests', async () => {
