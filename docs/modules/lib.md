@@ -91,6 +91,9 @@ describes how those contracts cooperate.
   `CloudFolder`/`CloudFile`/`CloudEntry`/`CloudListing`, `ListOptions`,
   `DownloadOptions`/`DownloadProgress`, `canListCloudFiles`, `signedBlobUrl`,
   `containerLabel`, `parseBlobList`, `listAzureBlobs` and `downloadAzureBlob`.
+  Browser SAS connections live only in module memory and older web-storage
+  entries are removed/ignored; Android alone may use session or local storage
+  for its explicit session/device choice.
   `cleanCloudFolderPath` retains slash-separated directory segments while
   sanitizing each one, so generated upload names do not flatten a caller's
   directory shape.

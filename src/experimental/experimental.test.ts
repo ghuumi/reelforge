@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { experimental } from '@experimental';
 import { build, type Alias } from 'vite';
 import { describe, expect, it } from 'vitest';
-import config, { buildId, experimentalOnly } from '../../vite.config';
+import config, { androidEdition, buildId, experimentalOnly } from '../../vite.config';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const read = (path: string) => readFileSync(new URL(path, new URL('../../', import.meta.url)), 'utf8').replace(/\r\n/g, '\n');
@@ -57,13 +57,38 @@ describe('the build id', () => {
   });
 });
 
+describe('the Android edition build contract', () => {
+  it('selects storage identity independently from the web feature mode', () => {
+    expect(androidEdition({})).toBe('stable');
+    expect(androidEdition({ REELFORGE_ANDROID_EDITION: 'stable' })).toBe('stable');
+    expect(androidEdition({ REELFORGE_ANDROID_EDITION: 'experimental' })).toBe('experimental');
+    expect(() => androidEdition({ REELFORGE_ANDROID_EDITION: 'based' })).toThrow(/stable.*experimental/);
+
+    const previous = process.env.REELFORGE_ANDROID_EDITION;
+    process.env.REELFORGE_ANDROID_EDITION = 'experimental';
+    const production = config({ command: 'build', mode: 'production' });
+    if (previous === undefined) delete process.env.REELFORGE_ANDROID_EDITION;
+    else process.env.REELFORGE_ANDROID_EDITION = previous;
+    const alias = production.resolve?.alias as readonly Alias[];
+    expect(alias[0].replacement.replaceAll('\\', '/')).toMatch(/\/off\.ts$/);
+    expect(production.define?.__ANDROID_EDITION__).toBe('"experimental"');
+    expect(read('src/lib/platform/nativePaths.ts')).not.toContain('import.meta.env.MODE');
+    expect(read('package.json')).toContain('REELFORGE_ANDROID_EDITION=experimental CAPACITOR_BUILD=1 vite build --mode experimental');
+  });
+});
+
 describe('the Experimental release', () => {
-  it('is never published from this public repository', () => {
+  it('passes only an unsigned one-day artifact from build to the protected signing job', () => {
     const workflow = read('.github/workflows/experimental.yml');
-    // An artifact or a release here would be public: the APK goes only to private storage.
-    expect(workflow).not.toMatch(/upload-artifact|gh release|action-gh-release/);
-    // Azure takes uploads only from this environment's jobs; its federated credential names it.
-    expect(workflow).toMatch(/^ {4}environment: experimental$/m);
+    const build = workflow.slice(workflow.indexOf('\n  apk:'), workflow.indexOf('\n  sign-and-upload:'));
+    const protectedJob = workflow.slice(workflow.indexOf('\n  sign-and-upload:'));
+    expect(build).toContain('name: ReelForge-Experimental-unsigned');
+    expect(build).toContain('retention-days: 1');
+    expect(build).not.toContain('${{ secrets.');
+    expect(build).not.toContain('id-token: write');
+    expect(protectedJob).toMatch(/^ {4}environment: experimental$/m);
+    expect(protectedJob).not.toMatch(/actions\/checkout|npm (ci|run|test)|\.\/gradlew|scripts\//);
+    expect(workflow).not.toMatch(/gh release|action-gh-release/);
   });
 
   it('retains each private upload under its app version', () => {

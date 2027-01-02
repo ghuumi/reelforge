@@ -357,7 +357,8 @@ read-only screen over three modules in `src/lib/cloud/`:
 - `storage/cloudStorage.ts` talks to Azure. It lists one virtual folder, or everything below
   it, a page at a time with Azure's continuation marker, and downloads a blob with
   progress and cancellation. A Microsoft connection authorizes with a bearer token and
-  a SAS connection carries its token in the URL.
+  a SAS connection carries its token in the URL. Browser SAS connections stay only in
+  page memory; only Android may persist one for its explicit app-session/device choice.
 - `transfers/cloudBrowse.ts` is pure logic with no I/O: file kinds, breadcrumbs, filtering,
   sorting, selection and the explanation shown for each kind of failure.
 - `transfers/cloudTransfer.ts` moves a selection. It saves the files to the device, or fetches

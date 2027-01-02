@@ -520,7 +520,9 @@ encrypted. From the reconnect card the details stay remembered and the toggle on
 decides whether to keep the sign-in. It starts on only when the remembered details
 say the person chose it (`staySignedIn`): details saved by an earlier version,
 whose toggle promised no tokens on disk, start it off. Access tokens stay
-memory-only. SAS storage is session/device opt-in. The sheet verifies
+memory-only. Browser SAS storage is page-memory only, never local or session
+storage: a reload or tab close drops it. Android SAS storage is app-session/device
+opt-in. The sheet verifies
 access, asks `restoreCloudConnection` on mount for a kept sign-in, and uploads
 selected files sequentially under `holdWakeLock`. While a dropped block waits to
 be retried, its busy text says "Reconnecting". A file that still fails keeps it

@@ -48,10 +48,14 @@ export interface AzureMicrosoftConnection extends Omit<AzureSasConnection, 'auth
 
 export type AzureBlobConnection = AzureSasConnection | AzureMicrosoftConnection;
 let microsoftConnection: AzureMicrosoftConnection | null = null;
+let browserSasConnection: AzureSasConnection | null = null;
 /** Bumped by every connect and disconnect, so a slower restore can't bring back a session that was replaced. */
 let epoch = 0;
 let restoring: Promise<AzureBlobConnection | null> | null = null;
 let connectionRevision = 0;
+
+// Purge credentials written by older browser builds as soon as the updated app is loaded.
+if (typeof window !== 'undefined' && !isNativeApp()) removeStoredSasBestEffort();
 
 export function notifyCloudConnectionChanged(): void {
   connectionRevision++;
@@ -84,6 +88,7 @@ export function subscribeCloudConnection(listener: () => void): () => void {
     return () => {};
   }
   const stored = (event: StorageEvent) => {
+    if (!isNativeApp()) return;
     if (event.key !== CLOUD_STORAGE_KEY && event.key !== null) return;
     if (!isLocalStorageEvent(event)) return;
     connectionRevision++;
@@ -361,6 +366,17 @@ export function restoreCloudConnection(): Promise<AzureBlobConnection | null> {
 export function readCloudConnection(now = Date.now()): AzureBlobConnection | null {
   if (microsoftConnection) return microsoftConnection;
   if (typeof window === 'undefined') return null;
+  if (!isNativeApp()) {
+    removeStoredSasBestEffort();
+    if (!browserSasConnection) return null;
+    try {
+      const parsed = parseAzureContainerUrl(browserSasConnection.containerUrl, now);
+      return { ...parsed, connectedAt: browserSasConnection.connectedAt, remembered: false };
+    } catch {
+      browserSasConnection = null;
+      return null;
+    }
+  }
   for (const [storageName, remembered] of [['sessionStorage', false], ['localStorage', true]] as const) {
     try {
       const storage = window[storageName];
@@ -381,15 +397,24 @@ export function readCloudConnection(now = Date.now()): AzureBlobConnection | nul
   return null;
 }
 
-/** Persists a verified connection for this browser session or, by explicit choice, this device. */
+/** Keeps a browser connection in memory, or persists it in Android for this app session/device. */
 export function saveCloudConnection(connection: AzureSasConnection, remember: boolean): AzureSasConnection {
   epoch++;
-  const parsed = { ...parseAzureContainerUrl(connection.containerUrl), connectedAt: connection.connectedAt, remembered: remember };
+  const persist = isNativeApp() && remember;
+  const parsed = {
+    ...parseAzureContainerUrl(connection.containerUrl),
+    connectedAt: connection.connectedAt,
+    remembered: persist,
+  };
   try {
-    localStorage.removeItem(CLOUD_STORAGE_KEY);
-    sessionStorage.removeItem(CLOUD_STORAGE_KEY);
-    const payload = JSON.stringify({ version: 1, connection: parsed } satisfies StoredConnection);
-    (remember ? localStorage : sessionStorage).setItem(CLOUD_STORAGE_KEY, payload);
+    clearStoredSas();
+    if (isNativeApp()) {
+      const payload = JSON.stringify({ version: 1, connection: parsed } satisfies StoredConnection);
+      (persist ? localStorage : sessionStorage).setItem(CLOUD_STORAGE_KEY, payload);
+      browserSasConnection = null;
+    } else {
+      browserSasConnection = parsed;
+    }
     microsoftConnection = null;
     notifyCloudConnectionChanged();
   } catch (e) {
@@ -400,6 +425,11 @@ export function saveCloudConnection(connection: AzureSasConnection, remember: bo
 
 /** Removes the stored SAS URL from both storage lifetimes without touching Azure data. */
 function clearSavedConnection(): void {
+  browserSasConnection = null;
+  clearStoredSas();
+}
+
+function clearStoredSas(): void {
   let blocked = false;
   try {
     sessionStorage.removeItem(CLOUD_STORAGE_KEY);
@@ -412,6 +442,19 @@ function clearSavedConnection(): void {
     blocked = true;
   }
   if (blocked) throw new CloudStorageError('The browser blocked removal of the connection. Clear site data to revoke it on this device.');
+}
+
+function removeStoredSasBestEffort(): void {
+  try {
+    sessionStorage.removeItem(CLOUD_STORAGE_KEY);
+  } catch {
+    // The credential is never read in a browser even when an older store cannot be cleared.
+  }
+  try {
+    localStorage.removeItem(CLOUD_STORAGE_KEY);
+  } catch {
+    // The credential is never read in a browser even when an older store cannot be cleared.
+  }
 }
 
 export async function disconnectCloudStorage(): Promise<void> {

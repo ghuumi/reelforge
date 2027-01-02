@@ -44,7 +44,8 @@ describe('Android update identity', () => {
     }
     expect(android).toContain('VERSION_CODE: ${{ env.APP_VERSION_CODE }}');
     expect(android).toContain('VERSION_NAME: 1.${{ env.APP_VERSION_CODE }}');
-    expect(experimental).toContain('VERSION_CODE="$code" VERSION_NAME="1.$code" ./gradlew assembleExperimental');
+    expect(experimental).toContain('VERSION_CODE: ${{ env.APP_VERSION_CODE }}');
+    expect(experimental).toContain('VERSION_NAME: 1.${{ env.APP_VERSION_CODE }}');
   });
 });
 
@@ -53,11 +54,11 @@ describe('Reelly? in private storage', () => {
   const job = workflow.slice(workflow.indexOf('\n  storage:'));
 
   it('uploads only main builds, through the environment Azure trusts', () => {
-    expect(job).toContain('needs: apk');
+    expect(job).toContain('needs: sign');
     expect(job).toContain("if: ${{ github.ref == 'refs/heads/main' }}");
     expect(job).toMatch(/^ {4}environment: experimental$/m);
     expect(job).toContain(`EXPECTED_PACKAGE: ${APP_ID}\n`);
-    expect(job).toContain('CERT_SHA256: ${{ needs.apk.outputs.cert }}');
+    expect(job).toContain('CERT_SHA256: ${{ needs.sign.outputs.cert }}');
   });
 
   it('keeps each build under its version and refreshes the latest aliases, details last', () => {
@@ -80,6 +81,35 @@ describe('Reelly? Experimental', () => {
     const workflow = read('.github/workflows/experimental.yml');
     expect(workflow).toContain('./gradlew assembleExperimental');
     expect(workflow).toContain(`EXPECTED_PACKAGE: ${APP_ID}.experimental`);
+  });
+
+  it('builds an unsigned APK at the stable output path without a signing key', () => {
+    const gradle = read('android/app/build.gradle');
+    expect(gradle).toContain('signingConfig System.getenv("ANDROID_KEYSTORE_FILE") ? signingConfigs.release : null');
+    expect(gradle).toContain('outputFileName = "app-${variant.buildType.name}.apk"');
+  });
+});
+
+describe('Android workflow trust boundaries', () => {
+  const android = read('.github/workflows/android.yml').replace(/\r\n/g, '\n');
+  const build = android.slice(android.indexOf('\n  apk:'), android.indexOf('\n  sign:'));
+  const signing = android.slice(android.indexOf('\n  sign:'), android.indexOf('\n  storage:'));
+  const storage = android.slice(android.indexOf('\n  storage:'));
+
+  it('keeps all repository-controlled build and test work away from secrets', () => {
+    expect(build).not.toContain('${{ secrets.');
+    expect(build).not.toContain('id-token: write');
+    expect(build).not.toContain('environment:');
+  });
+
+  it('requires protected jobs to operate on artifacts without source execution', () => {
+    expect(signing).toMatch(/^ {4}environment: android-release$/m);
+    expect(storage).toMatch(/^ {4}environment: experimental$/m);
+    for (const job of [signing, storage]) {
+      expect(job).not.toMatch(/actions\/checkout|npm (ci|run|test)|\.\/gradlew|scripts\//);
+    }
+    expect(signing).toContain('name: ReelForge-android-unsigned');
+    expect(storage).toContain('name: ReelForge-android-signed');
   });
 });
 

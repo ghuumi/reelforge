@@ -8,13 +8,21 @@
 | --- | --- | --- | --- |
 | `npm run dev` / `npm run build` | `/reelforge/` | `src/experimental/off.ts` | local Vite or GitHub Pages |
 | `npm run dev:experimental` | `/reelforge/` | `src/experimental/index.ts` | local testing |
-| `npm run build:android` | `/` | `src/experimental/off.ts` | Capacitor `dist` -> Android |
+| `npm run build:android` | `/` | `src/experimental/off.ts` | Capacitor `dist` -> Stable Android by default |
 | `npm run build:android:experimental` | `/` | `src/experimental/index.ts` | Capacitor `dist` -> experimental Android build |
 
 The `@experimental` alias is the only stable application entry into unreleased
 code. For ordinary production builds the `rf-experimental-only` plugin fails if
 any other file from `src/experimental/` reaches Vite's module graph. This prevents
 an indirect import from bypassing the empty adapter.
+
+Android package-owned storage has a separate narrow contract:
+`REELFORGE_ANDROID_EDITION=experimental npm run build:android` keeps the
+production adapter while embedding the Experimental package identity. The only
+accepted values are `stable` (also the missing/default value) and
+`experimental`; any other value stops Vite. The private Based Edition uses this
+input with `assembleExperimental`. Vite's feature mode and Android storage
+edition deliberately do not infer one another.
 
 Experimental code is contained in this repository. Builds do not resolve a private
 overlay or depend on another repository.
@@ -92,7 +100,10 @@ parent directory. Each build writes below its full
 Android package ID, so Stable and Experimental own separate recovery snapshots.
 That is required on Android 11+, where Capacitor `Directory.Documents` exposes
 only files owned by the calling package; older Android versions also benefit
-because concurrent packages cannot replace the same manifest or chunk.
+because concurrent packages cannot replace the same manifest or chunk. The bundle gets
+that ownership identity from the validated `REELFORGE_ANDROID_EDITION` build
+constant, not from `import.meta.env.MODE`, so a production-feature Experimental
+package cannot select Stable `Documents` paths.
 `manifest.json` is published atomically, `heads/*.json` is one versioned view
 per WebView actor, and `chunks/*.bin` holds content-addressed blobs of at most
 3 MiB. Every head and chunk is integrity checked. IndexedDB stores a logical
@@ -199,9 +210,11 @@ behavior. Broker space limits and permission failures are shown explicitly.
 Shared library Microsoft sign-in is currently supported only in Android.
 Web/iOS do not claim this connection works; direct Azure container SAS remains
 available. Direct Azure Microsoft sign-in also remains available on Android.
-Switching to the shared library does not delete a saved direct SAS; when both
-are present, Cloud files offers an explicit source switch and defaults to the
-old direct connection. Backups keep their existing direct Azure path and are
+On Android, switching to the shared library does not delete a saved direct SAS;
+when both are present, Cloud files offers an explicit source switch and defaults
+to the old direct connection. A browser direct SAS remains only in the current
+page's memory and is unavailable after reload or tab close. Backups keep their
+existing direct Azure path and are
 never categorized as Reels. Android has one active native
 Microsoft token, so direct Microsoft setup remains saved for one-tap
 reconnection if the shared library takes that token slot. Public setup details
@@ -219,22 +232,28 @@ must be checked against the deployed broker after operator setup.
 
 `.github/workflows/android.yml` runs for pushes and manual dispatches:
 
-1. install Node 24, Java 21 and npm dependencies;
-2. run the tests and Android web build;
-3. assemble the release APK;
-4. inspect the finished APK's signer with `apksigner`;
-5. upload the APK as a workflow artifact;
-6. on `main`, replace the `android-latest` release; and
-7. on `main`, upload the APK and its JSON details to the private Azure Blob
-   container used for Experimental (`storage` job, `experimental` environment),
+1. install Node 24, Java 21 and npm dependencies in the untrusted `apk` job;
+2. run tests, build and assemble an unsigned release APK;
+3. upload that APK, its checksum and build manifest as a one-day artifact;
+4. on `main`, pass it to `android-release`, which checks out no source and runs no
+   npm/Gradle/source script, validates metadata/package, signs, verifies the
+   package/certificate/checksum and replaces `android-latest`;
+5. pass only the verified signed artifact to the `storage` job;
+6. reverify checksum/package/certificate and upload the APK and JSON details to
+   the private Azure Blob container (`experimental` environment),
    as `ReelForge-1.<run>.apk`/`.json` plus the fixed `ReelForge.apk` and
    `ReelForge.json` latest aliases. Without the Azure secrets it warns and skips.
 
-APK version code/name come from the Actions run number. Public releases require the
-permanent signing key because Android's package updater accepts only the same
-certificate. A fingerprint check reads the final package instead of trusting the
-input keystore. Forks can create a one-off key for testing, but that APK cannot
-update an installed Reelly? copy.
+APK version code/name come from the Actions run number. Public releases require
+the permanent signing key because Android's package updater accepts only the
+same certificate. A fingerprint check reads the final package instead of
+trusting the input keystore. Fork and branch pushes get only the unsigned
+artifact. Configure `android-release` and `experimental` as protected
+environments, restrict deployments to `main`, and require reviewers. Store the
+signing secrets at environment scope; do not duplicate them as repository
+secrets. Branch protection should require the build/test job to pass before
+merge, but required reviewers in the deployment environments are the final
+gate between public repository code and signing/upload authority.
 
 Every Android workflow run also runs `upgrade-e2e` on a real emulator. It builds
 the current candidate and the legacy commit
@@ -272,18 +291,22 @@ and the live asset count together preserve the cumulative statistic.
 `.github/workflows/experimental.yml` is private-by-construction around release
 distribution:
 
-- the source and build workflow are public, but the APK is not an artifact or
-  GitHub release;
-- signing, package ID and certificate are checked before upload;
+- the source and build workflow are public; its untrusted `apk` job publishes
+  only an unsigned one-day artifact and has no signing secret or Azure token;
+- the protected `experimental` job downloads that artifact, checks its
+  commit/version/checksum/package, signs it and checks the package/certificate
+  again without checking out or running source, npm or Gradle;
 - the APK and its metadata are retained under versioned names in a private
   Azure Blob container, then uploaded again under the fixed names used as latest
   aliases; and
 - its JSON metadata is written only after the APK upload.
 
 If signing or Azure settings are absent, the workflow deliberately reports a
-warning and skips the corresponding stage. The original `.experimental` package
+warning and skips the protected stage. The original `.experimental` package
 prevents experimental APKs from replacing stable Reelly? while allowing each
 Experimental build to update the Experimental install already on the phone.
+Unsigned APK artifacts are intentionally not publishable; they exist only to
+transfer build output across the trust boundary.
 
 ## GitHub Pages workflow
 

@@ -26,6 +26,7 @@ const harness = vi.hoisted(() => ({
   connection: null as AzureBlobConnection | null,
   files: [] as File[],
   release: vi.fn(),
+  native: true,
 }));
 
 // Exercise the component's event handlers in the existing Node test environment without a DOM dependency.
@@ -40,6 +41,10 @@ vi.mock('react', async (importOriginal) => ({
   useEffect: (effect: () => unknown) => { effect(); },
 }));
 vi.mock('../../../lib/cloud/authentication/azureIdentity', () => ({ supportsMicrosoftStorage: () => harness.microsoft }));
+vi.mock('../../../lib/shared/util', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../lib/shared/util')>(),
+  isNativeApp: () => harness.native,
+}));
 vi.mock('../../../lib/cloud/storage/cloudStorage', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../../lib/cloud/storage/cloudStorage')>(),
   readCloudConnection: vi.fn(() => harness.connection),
@@ -127,6 +132,7 @@ beforeEach(() => {
   harness.settings = { ...DETAILS, staySignedIn: true };
   harness.connection = null;
   harness.files = [];
+  harness.native = true;
   vi.clearAllMocks();
   vi.mocked(readCloudConnection).mockImplementation(() => harness.connection);
   vi.mocked(restoreCloudConnection).mockResolvedValue(null);
@@ -138,7 +144,7 @@ describe('storage credential persistence consent', () => {
     expect(microsoft.find(Toggle).checked).toBe(true);
 
     const sas = microsoft.switchTo('sas');
-    expect(sas.find(Toggle).label).toBe('Remember on this device');
+    expect(sas.find(Toggle).label).toBe('Remember on this Android device');
     expect(sas.find(Toggle).checked).toBe(false);
     sas.find('input').onChange({ target: { value: 'https://account.blob.core.windows.net/backups?se=2099-01-01&sr=c&sp=rcw&sig=test' } });
     submit();
@@ -166,7 +172,10 @@ describe('storage credential persistence consent', () => {
 
   it('starts browser SAS connections without credential persistence consent', () => {
     harness.microsoft = false;
-    expect(render().find(Toggle).checked).toBe(false);
+    harness.native = false;
+    const browser = render();
+    expect(browser.has(Toggle)).toBe(false);
+    expect(browser.text()).toContain('only while this page stays open');
   });
 });
 
