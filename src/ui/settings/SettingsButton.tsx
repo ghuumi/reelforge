@@ -69,7 +69,7 @@ export function AndroidUpdateRow({ update }: { update: AndroidUpdateState }) {
           ? `Up to date · checked ${ago(update.checkedAt ?? Date.now())}`
           : `Current version ${update.installedVersionName ?? 'unknown'}`;
   return (
-    <button className="settings-row" onClick={handleUpdate} disabled={update.status === 'checking'}>
+    <button className="settings-row" onClick={handleUpdate} disabled={!available && update.status === 'checking'}>
       <span className="settings-row-icon" aria-hidden>
         <Download size={21} />
       </span>

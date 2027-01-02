@@ -7,6 +7,8 @@ import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
 import android.app.Activity;
+import android.content.pm.SigningInfo;
+import android.content.pm.Signature;
 import androidx.activity.result.ActivityResult;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -15,6 +17,8 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.ActivityCallback;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 
 @CapacitorPlugin(name = "ReelForgeSystem")
 public final class ReelForgeSystemPlugin extends Plugin {
@@ -35,12 +39,44 @@ public final class ReelForgeSystemPlugin extends Plugin {
         return null;
     }
 
+    private static String hex(byte[] bytes) {
+        char[] digits = "0123456789abcdef".toCharArray();
+        char[] out = new char[bytes.length * 2];
+        for (int i = 0; i < bytes.length; i++) {
+            int value = bytes[i] & 0xff;
+            out[i * 2] = digits[value >>> 4];
+            out[i * 2 + 1] = digits[value & 0xf];
+        }
+        return new String(out);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static String signingCertificateSha256(PackageInfo info)
+        throws NoSuchAlgorithmException {
+        byte[] certificate;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            SigningInfo signing = info.signingInfo;
+            if (signing == null) throw new NoSuchAlgorithmException("Missing Android signing information.");
+            if (signing.hasMultipleSigners()) throw new NoSuchAlgorithmException("Android has multiple APK signing certificates.");
+            Signature[] signers = signing.getApkContentsSigners();
+            if (signers == null || signers.length != 1) throw new NoSuchAlgorithmException("Android must have exactly one APK signing certificate.");
+            certificate = signers[0].toByteArray();
+        } else {
+            if (info.signatures == null || info.signatures.length != 1) throw new NoSuchAlgorithmException("Android must have exactly one APK signing certificate.");
+            certificate = info.signatures[0].toByteArray();
+        }
+        return hex(MessageDigest.getInstance("SHA-256").digest(certificate));
+    }
+
     @PluginMethod
     public void appInfo(PluginCall call) {
         try {
             PackageManager manager = getContext().getPackageManager();
             String packageName = getContext().getPackageName();
-            PackageInfo info = manager.getPackageInfo(packageName, 0);
+            int flags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                ? PackageManager.GET_SIGNING_CERTIFICATES
+                : PackageManager.GET_SIGNATURES;
+            PackageInfo info = manager.getPackageInfo(packageName, flags);
             long versionCode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
                 ? info.getLongVersionCode()
                 : info.versionCode;
@@ -48,9 +84,12 @@ public final class ReelForgeSystemPlugin extends Plugin {
             data.put("packageName", packageName);
             data.put("versionCode", versionCode);
             data.put("versionName", info.versionName == null ? "" : info.versionName);
+            data.put("certSha256", signingCertificateSha256(info));
             call.resolve(data);
         } catch (PackageManager.NameNotFoundException error) {
             call.reject("Could not read the installed Reelly? version.", error);
+        } catch (NoSuchAlgorithmException error) {
+            call.reject("Could not read the installed Reelly? signing certificate.", error);
         }
     }
 
@@ -130,8 +169,13 @@ public final class ReelForgeSystemPlugin extends Plugin {
             !"github.com".equals(uri.getHost()) ||
             uri.getPort() != -1 ||
             uri.getUserInfo() != null ||
+            uri.getQuery() != null ||
+            uri.getFragment() != null ||
             path == null ||
-            !path.startsWith("/ghuumi/reelforge/releases/")
+            (
+                !"/ghuumi/reelforge/releases/tag/android-latest".equals(path) &&
+                !"/ghuumi/reelforge/releases/download/android-latest/ReelForge.apk".equals(path)
+            )
         ) {
             call.reject("That URL is not a Reelly? release.");
             return;

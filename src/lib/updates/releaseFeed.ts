@@ -19,6 +19,7 @@ export const ANDROID_RELEASE_CHECK_INTERVAL = 6 * 60 * 60 * 1000;
 const CACHE_KEY = 'rf-android-release-feed-v1';
 const CACHE_VERSION = 1;
 const HASH = /^[0-9a-f]{64}$/i;
+let memoryCache: CachedRelease | null = null;
 
 type Request = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 interface CachedRelease {
@@ -35,6 +36,13 @@ function object(value: unknown): Record<string, unknown> | null {
 
 function nonNegativeInteger(value: unknown): number | null {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+function validMemoryCache(
+  isCompatible: (release: AndroidReleaseInfo) => boolean,
+): CachedRelease | null {
+  if (memoryCache && memoryCache.checkedAt > Date.now() + 60_000) memoryCache = null;
+  return memoryCache && isCompatible(memoryCache.release) ? memoryCache : null;
 }
 
 function validTimestamp(value: unknown): string | null {
@@ -110,15 +118,17 @@ export function isAndroidReleaseNewer(release: AndroidReleaseInfo, installedVers
     release.versionCode > installedVersionCode;
 }
 
-function readCache(): CachedRelease | null {
+function readCache(isCompatible: (release: AndroidReleaseInfo) => boolean): CachedRelease | null {
   try {
     const raw = localStorage.getItem(CACHE_KEY);
-    if (!raw) return null;
+    if (!raw) return validMemoryCache(isCompatible);
     const value = object(JSON.parse(raw) as unknown);
     const checkedAt = nonNegativeInteger(value?.checkedAt);
-    if (!value || value.version !== CACHE_VERSION || checkedAt === null || checkedAt > Date.now() + 60_000) return null;
+    if (!value || value.version !== CACHE_VERSION || checkedAt === null || checkedAt > Date.now() + 60_000) {
+      return validMemoryCache(isCompatible);
+    }
     const release = object(value.release);
-    if (!release) return null;
+    if (!release) return validMemoryCache(isCompatible);
     const normalized = parseAndroidReleaseMetadata({
       packageName: STABLE_ANDROID_PACKAGE,
       versionCode: release.versionCode,
@@ -133,11 +143,15 @@ function readCache(): CachedRelease | null {
     if (
       release.downloadUrl !== ANDROID_RELEASE_DOWNLOAD_URL ||
       release.releaseUrl !== ANDROID_RELEASE_URL
-    ) return null;
-    return { version: CACHE_VERSION, checkedAt, release: normalized };
+    ) return validMemoryCache(isCompatible);
+    if (!isCompatible(normalized)) return validMemoryCache(isCompatible);
+    const persisted: CachedRelease = { version: CACHE_VERSION, checkedAt, release: normalized };
+    const inMemory = validMemoryCache(isCompatible);
+    memoryCache = inMemory && inMemory.checkedAt >= persisted.checkedAt ? inMemory : persisted;
+    return memoryCache;
   } catch (error) {
     console.warn('Ignored invalid cached Android release metadata', error);
-    return null;
+    return validMemoryCache(isCompatible);
   }
 }
 
@@ -165,6 +179,15 @@ function stableState(info: NativeAppInfo, release: AndroidReleaseInfo | null, ch
     latestRelease: release,
     checkedAt,
   };
+}
+
+/** A release is usable only if it has the installed Stable package's signing certificate. */
+export function isAndroidReleaseCertificateMatch(release: AndroidReleaseInfo, info: NativeAppInfo): boolean {
+  return typeof release.certSha256 === 'string' &&
+    typeof info.certSha256 === 'string' &&
+    /^[0-9a-f]{64}$/i.test(release.certSha256) &&
+    /^[0-9a-f]{64}$/i.test(info.certSha256) &&
+    release.certSha256.toLowerCase() === info.certSha256.toLowerCase();
 }
 
 let identity: Promise<NativeAppInfo | null> | null = null;
@@ -198,15 +221,19 @@ export async function checkForAndroidReleaseUpdate(force = false): Promise<boole
     }
     if (!info) return false;
 
-    const cached = readCache();
-    const previous = cached ? stableState(info, cached.release, cached.checkedAt) : stableState(info, null, null);
+    const usableCached = readCache((release) => isAndroidReleaseCertificateMatch(release, info));
+    const previous = usableCached ? stableState(info, usableCached.release, usableCached.checkedAt) : stableState(info, null, null);
     useApp.setState({ androidUpdate: previous });
-    if (!force && cached && Date.now() - cached.checkedAt < ANDROID_RELEASE_CHECK_INTERVAL) return true;
+    if (!force && usableCached && Date.now() - usableCached.checkedAt < ANDROID_RELEASE_CHECK_INTERVAL) return true;
 
     updateState({ status: 'checking' });
     try {
       const release = await fetchLatestAndroidRelease();
+      if (!isAndroidReleaseCertificateMatch(release, info)) {
+        throw new Error('The Android release is signed with a different certificate.');
+      }
       const checkedAt = Date.now();
+      memoryCache = { version: CACHE_VERSION, checkedAt, release };
       writeCache(checkedAt, release);
       useApp.setState({ androidUpdate: stableState(info, release, checkedAt) });
       return true;
@@ -239,13 +266,17 @@ export function startAndroidReleaseFeed() {
   if (started || typeof window === 'undefined') return;
   started = true;
   if (!isNative()) return;
+  let active = true;
+  const timer = window.setInterval(() => {
+    if (active) void checkForAndroidReleaseUpdate(true);
+  }, ANDROID_RELEASE_CHECK_INTERVAL);
   void checkForAndroidReleaseUpdate();
-  const timer = window.setInterval(() => void checkForAndroidReleaseUpdate(), ANDROID_RELEASE_CHECK_INTERVAL);
   const onVisible = () => {
-    if (document.visibilityState === 'visible') void checkForAndroidReleaseUpdate();
+    if (active && document.visibilityState === 'visible') void checkForAndroidReleaseUpdate();
   };
   document.addEventListener('visibilitychange', onVisible);
   return () => {
+    active = false;
     window.clearInterval(timer);
     document.removeEventListener('visibilitychange', onVisible);
     started = false;

@@ -238,9 +238,12 @@ must be checked against the deployed broker after operator setup.
 APK version code/name come from the Actions run number. Public releases require the
 permanent signing key because Android's package updater accepts only the same
 certificate. A fingerprint check reads the final package instead of trusting the
-input keystore. The same APK and signing-certificate SHA-256 values are recorded in
-the release metadata. Forks can create a one-off key for testing, but that APK
-cannot update an installed Reelly? copy.
+input keystore. The native app reports exactly one installed signing certificate,
+and the update feed accepts metadata only when its certificate SHA-256 equals that
+installed certificate; missing, malformed, mismatched or multiple-signer state fails
+closed. The same APK and signing-certificate SHA-256 values are recorded in the
+release metadata. Forks can create a one-off key for testing, but that APK cannot
+update an installed Reelly? copy.
 
 Every Android workflow run also runs `upgrade-e2e` on a real emulator. It builds
 the current candidate and the legacy commit

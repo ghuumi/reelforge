@@ -5,6 +5,7 @@ import {
   ANDROID_RELEASE_URL,
   STABLE_ANDROID_PACKAGE,
   fetchLatestAndroidRelease,
+  isAndroidReleaseCertificateMatch,
   isAndroidReleaseNewer,
   parseAndroidReleaseMetadata,
 } from './releaseFeed';
@@ -77,6 +78,20 @@ describe('the Stable Android release feed', () => {
     expect(isAndroidReleaseNewer(release, 122)).toBe(true);
     expect(isAndroidReleaseNewer(release, 123)).toBe(false);
     expect(isAndroidReleaseNewer(release, 124)).toBe(false);
+  });
+
+  it('accepts only a complete release certificate match', () => {
+    const release = parseAndroidReleaseMetadata(metadata);
+    const info = {
+      packageName: STABLE_ANDROID_PACKAGE,
+      versionCode: 123,
+      versionName: '1.123',
+      certSha256: CERT_SHA256,
+    };
+    expect(isAndroidReleaseCertificateMatch(release, info)).toBe(true);
+    expect(isAndroidReleaseCertificateMatch({ ...release, certSha256: 'd'.repeat(64) }, info)).toBe(false);
+    expect(isAndroidReleaseCertificateMatch({ ...release, certSha256: 'd'.repeat(63) }, info)).toBe(false);
+    expect(isAndroidReleaseCertificateMatch(release, { ...info, certSha256: '' })).toBe(false);
   });
 
   it('surfaces a failed feed response instead of treating it as current', async () => {

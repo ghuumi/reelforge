@@ -5,6 +5,7 @@ const fake = vi.hoisted(() => ({
     packageName: 'io.github.monicariverawork.reelforge',
     versionCode: 123,
     versionName: '1.123',
+    certSha256: 'c'.repeat(64),
   },
   requests: 0,
 }));
@@ -52,18 +53,46 @@ function memoryStorage(): Storage {
   };
 }
 
+function stubSchedulerGlobals() {
+  let visibilityChange: (() => void) | undefined;
+  const setInterval = vi.fn((callback: TimerHandler, delay?: number) =>
+    globalThis.setInterval(callback, delay),
+  );
+  const clearInterval = vi.fn((timer: ReturnType<typeof globalThis.setInterval>) =>
+    globalThis.clearInterval(timer),
+  );
+  vi.stubGlobal('window', { setInterval, clearInterval });
+  vi.stubGlobal('document', {
+    visibilityState: 'visible',
+    addEventListener: vi.fn((_type: string, listener: EventListenerOrEventListenerObject) => {
+      visibilityChange = () => {
+        const event = new Event('visibilitychange');
+        if (typeof listener === 'function') listener(event);
+        else listener.handleEvent(event);
+      };
+    }),
+    removeEventListener: vi.fn(),
+  });
+  return { setInterval, clearInterval, visibilityChange: () => visibilityChange?.() };
+}
+
 beforeEach(() => {
   vi.resetModules();
   fake.info = {
     packageName: 'io.github.monicariverawork.reelforge',
     versionCode: 123,
     versionName: '1.123',
+    certSha256: 'c'.repeat(64),
   };
   fake.requests = 0;
   vi.stubGlobal('localStorage', memoryStorage());
 });
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 describe('the Android release controller', () => {
   it('publishes an available release and reuses a fresh cache', async () => {
@@ -88,6 +117,7 @@ describe('the Android release controller', () => {
       packageName: 'io.github.monicariverawork.reelforge.experimental',
       versionCode: 123,
       versionName: '1.123-experimental',
+      certSha256: 'c'.repeat(64),
     };
     const { useApp } = await import('../../state/app');
     const { checkForAndroidReleaseUpdate } = await import('./releaseFeed');
@@ -95,5 +125,150 @@ describe('the Android release controller', () => {
     await expect(checkForAndroidReleaseUpdate(true)).resolves.toBe(false);
     expect(fake.requests).toBe(0);
     expect(useApp.getState().androidUpdate.status).toBe('unsupported');
+  });
+
+  it('keeps a fetched update usable when cache persistence fails', async () => {
+    const { useApp } = await import('../../state/app');
+    const { checkForAndroidReleaseUpdate } = await import('./releaseFeed');
+    vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
+      throw new Error('Storage quota exceeded');
+    });
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    await expect(checkForAndroidReleaseUpdate(true)).resolves.toBe(true);
+    expect(useApp.getState().androidUpdate).toMatchObject({
+      status: 'available',
+      latestRelease: { versionCode: 124 },
+    });
+
+    await expect(checkForAndroidReleaseUpdate()).resolves.toBe(true);
+    expect(fake.requests).toBe(1);
+  });
+
+  it('retains a stale persisted release when the refresh is offline', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2027-01-01T00:00:00Z'));
+    const { nativeFetch } = await import('../platform/native');
+    const { ANDROID_RELEASE_CHECK_INTERVAL, checkForAndroidReleaseUpdate } = await import('./releaseFeed');
+    const { useApp } = await import('../../state/app');
+
+    await expect(checkForAndroidReleaseUpdate(true)).resolves.toBe(true);
+    const checkedAt = useApp.getState().androidUpdate.checkedAt;
+    await vi.advanceTimersByTimeAsync(ANDROID_RELEASE_CHECK_INTERVAL);
+    vi.mocked(nativeFetch).mockImplementationOnce(async () => {
+      fake.requests++;
+      throw new Error('offline');
+    });
+
+    await expect(checkForAndroidReleaseUpdate()).resolves.toBe(false);
+    expect(useApp.getState().androidUpdate).toMatchObject({
+      status: 'error',
+      latestRelease: { versionCode: 124 },
+      checkedAt,
+    });
+    expect(fake.requests).toBe(2);
+  });
+
+  it('prefers the newest certificate-matching cache and rejects memory timestamps after a clock rollback', async () => {
+    vi.useFakeTimers();
+    const { checkForAndroidReleaseUpdate } = await import('./releaseFeed');
+    const { useApp } = await import('../../state/app');
+
+    await expect(checkForAndroidReleaseUpdate(true)).resolves.toBe(true);
+    const state = useApp.getState().androidUpdate;
+    const checkedAt = state.checkedAt!;
+    localStorage.setItem('rf-android-release-feed-v1', JSON.stringify({
+      version: 1,
+      checkedAt: checkedAt + 1_000,
+      release: { ...state.latestRelease, certSha256: 'd'.repeat(64) },
+    }));
+
+    await expect(checkForAndroidReleaseUpdate()).resolves.toBe(true);
+    expect(fake.requests).toBe(1);
+
+    localStorage.setItem('rf-android-release-feed-v1', JSON.stringify({
+      version: 1,
+      checkedAt,
+      release: { ...state.latestRelease, versionCode: 125, versionName: '1.125' },
+    }));
+    await expect(checkForAndroidReleaseUpdate()).resolves.toBe(true);
+    expect(useApp.getState().androidUpdate.latestRelease?.versionCode).toBe(124);
+    expect(fake.requests).toBe(1);
+
+    vi.setSystemTime(checkedAt - 60_001);
+    await expect(checkForAndroidReleaseUpdate()).resolves.toBe(true);
+    expect(fake.requests).toBe(2);
+    expect(useApp.getState().androidUpdate.checkedAt).toBe(checkedAt - 60_001);
+  });
+
+  it('uses the six-hour interval despite fetch latency and failed cache writes', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2027-01-01T00:00:00Z'));
+    const { nativeFetch } = await import('../platform/native');
+    const { ANDROID_RELEASE_CHECK_INTERVAL, startAndroidReleaseFeed } = await import('./releaseFeed');
+    const scheduler = stubSchedulerGlobals();
+    vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
+      throw new Error('Storage quota exceeded');
+    });
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    vi.mocked(nativeFetch).mockImplementation(async () => {
+      fake.requests++;
+      if (fake.requests === 1) {
+        await new Promise<void>((resolve) => globalThis.setTimeout(resolve, 30 * 60 * 1000));
+      }
+      return new Response(JSON.stringify(metadata), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    const stop = startAndroidReleaseFeed();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fake.requests).toBe(1);
+    expect(scheduler.setInterval).toHaveBeenCalledWith(
+      expect.any(Function),
+      ANDROID_RELEASE_CHECK_INTERVAL,
+    );
+
+    scheduler.visibilityChange();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fake.requests).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(30 * 60 * 1000);
+    await vi.advanceTimersByTimeAsync(ANDROID_RELEASE_CHECK_INTERVAL * 3 / 4);
+    scheduler.visibilityChange();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fake.requests).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(ANDROID_RELEASE_CHECK_INTERVAL / 4);
+    expect(fake.requests).toBe(2);
+    stop?.();
+  });
+
+  it('does not resume scheduled checks after cleanup while a fetch is in flight', async () => {
+    vi.useFakeTimers();
+    const { nativeFetch } = await import('../platform/native');
+    const { startAndroidReleaseFeed } = await import('./releaseFeed');
+    const scheduler = stubSchedulerGlobals();
+    let finishFetch: (() => void) | undefined;
+    vi.mocked(nativeFetch).mockImplementation(async () => {
+      fake.requests++;
+      await new Promise<void>((resolve) => { finishFetch = resolve; });
+      return new Response(JSON.stringify(metadata), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    const stop = startAndroidReleaseFeed();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fake.requests).toBe(1);
+    stop?.();
+    finishFetch?.();
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(6 * 60 * 60 * 1000);
+
+    expect(fake.requests).toBe(1);
+    expect(scheduler.clearInterval).toHaveBeenCalledTimes(1);
   });
 });

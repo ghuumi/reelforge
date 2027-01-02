@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import sharp from 'sharp';
@@ -379,6 +380,49 @@ async function verifyRecoveryFiles(app) {
   }, 90_000);
 }
 
+export function parseApkSigner(report) {
+  const signers = [...report.matchAll(/^Signer #\d+ certificate SHA-256 digest:[ \t]*([^\r\n]*)/gim)];
+  const digest = signers[0]?.[1].trim();
+  if (signers.length !== 1 || !digest || !/^[0-9a-f]{64}$/i.test(digest)) {
+    throw new Error('The candidate APK must have exactly one valid signing certificate.');
+  }
+  return digest.toLowerCase();
+}
+
+function candidateApkSigner(candidate) {
+  const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT;
+  if (!sdk) throw new Error('ANDROID_HOME or ANDROID_SDK_ROOT is required to locate apksigner.');
+  const buildTools = join(sdk, 'build-tools');
+  const apksigner = readdirSync(buildTools)
+    .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
+    .map(version => join(buildTools, version, 'apksigner'))
+    .find(existsSync);
+  if (!apksigner) throw new Error('apksigner was not found in the Android SDK build tools.');
+  const report = execFileSync(apksigner, ['verify', '--print-certs', candidate], { encoding: 'utf8' });
+  return parseApkSigner(report);
+}
+
+export async function verifyNativeReleaseBridge(app, expected) {
+  const info = await app.evaluate('Capacitor.Plugins.ReelForgeSystem.appInfo()');
+  if (info?.packageName !== app.packageName || info?.certSha256 !== expected) {
+    throw new Error(`Installed app signing certificate did not match the candidate APK: ${JSON.stringify(info)}.`);
+  }
+
+  const rejection = await app.evaluate(`(async () => {
+    try {
+      await Capacitor.Plugins.ReelForgeSystem.openRelease({
+        url: 'https://github.com/ghuumi/reelforge/releases/%2e%2e/issues'
+      });
+      return null;
+    } catch (error) {
+      return String(error?.message ?? error);
+    }
+  })()`);
+  if (!rejection?.includes('That URL is not a Reelly? release.')) {
+    throw new Error(`The native release bridge did not reject path traversal: ${rejection}`);
+  }
+}
+
 async function clickButton(app, label) {
   await retry(label, () => app.evaluate(`(() => {
     const button = Array.from(document.querySelectorAll('button')).find(b =>
@@ -561,6 +605,7 @@ async function main(args) {
     const installCandidate = adbQuiet('install', '-r', candidate);
     if (!installCandidate.ok) throw new Error(`Candidate APK did not install as an update: ${installCandidate.output}`);
     await app.start();
+    await verifyNativeReleaseBridge(app, candidateApkSigner(candidate));
     const retained = await requireState(app, 'IndexedDB after APK update');
     await verifyRecoveryFiles(app);
 

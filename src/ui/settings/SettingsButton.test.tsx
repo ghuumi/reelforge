@@ -117,6 +117,47 @@ describe('home settings', () => {
     expect(settings).toContain('Version 1.124 is ready');
   });
 
+  it('keeps a cached Android download available while refreshing the feed', () => {
+    const update: AndroidUpdateState = {
+      supported: true,
+      status: 'checking',
+      installedVersionCode: 123,
+      installedVersionName: '1.123',
+      latestRelease: release,
+      checkedAt: Date.parse(release.builtAt),
+    };
+    const settings = renderToStaticMarkup(<AndroidUpdateRow update={update} />);
+
+    expect(settings).toContain('Version 1.124 is ready · tap to download');
+    expect(settings).not.toContain('disabled=""');
+  });
+
+  it('keeps an already validated release actionable after an offline refresh error', () => {
+    const update: AndroidUpdateState = {
+      supported: true,
+      status: 'error',
+      installedVersionCode: 123,
+      installedVersionName: '1.123',
+      latestRelease: release,
+      checkedAt: Date.parse(release.builtAt),
+    };
+    expect(renderToStaticMarkup(<AndroidUpdateNotice update={update} />)).toContain('Android update available');
+    expect(renderToStaticMarkup(<AndroidUpdateRow update={update} />)).toContain('Version 1.124 is ready');
+  });
+
+  it('disables the Android update row while checking without a cached download', () => {
+    const update: AndroidUpdateState = {
+      supported: true,
+      status: 'checking',
+      installedVersionCode: 123,
+      installedVersionName: '1.123',
+      latestRelease: null,
+      checkedAt: null,
+    };
+
+    expect(renderToStaticMarkup(<AndroidUpdateRow update={update} />)).toContain('disabled=""');
+  });
+
   it('does not offer the latest Stable release to a newer installed build', () => {
     const update: AndroidUpdateState = {
       supported: true,

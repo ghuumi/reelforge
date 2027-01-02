@@ -413,8 +413,10 @@ Stable Android additionally reads `ReelForge.json` from the public
 `android-latest` release at launch, after returning to the foreground and on a
 six-hour timer. It validates the package, version, and digests, compares the
 release with Android's installed version code, and only offers the same
-repository's signed APK. Experimental is identified by its separate package and
-never receives Stable release prompts.
+repository's signed APK. The installed app also exposes its signing-certificate
+SHA-256, and metadata is usable only for an exact, well-formed match; missing
+certificate data, signer mismatch and multiple signers fail closed. Experimental
+is identified by its separate package and never receives Stable release prompts.
 
 Android's `MainActivity` is a `BridgeActivity` with no separate native editor. The
 origin, package ID and app build variants are treated as persistence invariants:

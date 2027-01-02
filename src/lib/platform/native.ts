@@ -53,7 +53,7 @@ interface NativeHttpPlugin {
 }
 
 interface NativeSystemPlugin {
-  appInfo(): Promise<{ packageName?: unknown; versionCode?: unknown; versionName?: unknown }>;
+  appInfo(): Promise<{ packageName?: unknown; versionCode?: unknown; versionName?: unknown; certSha256?: unknown }>;
   openAppSettings(): Promise<void>;
   openRelease(options: { url: string }): Promise<void>;
   background(): Promise<void>;
@@ -74,6 +74,8 @@ export interface NativeAppInfo {
   packageName: string;
   versionCode: number;
   versionName: string;
+  /** SHA-256 fingerprint of the certificate installed under this package. */
+  certSha256: string;
 }
 
 /** One file below a folder the user chose with Android's folder picker. */
@@ -106,6 +108,7 @@ export async function nativeAppInfo(): Promise<NativeAppInfo | null> {
   if (!isNative()) return null;
   const value = await systemPlugin.appInfo();
   const versionCode = value.versionCode;
+  const certSha256 = value.certSha256;
   if (
     typeof value.packageName !== 'string' ||
     !value.packageName ||
@@ -113,11 +116,13 @@ export async function nativeAppInfo(): Promise<NativeAppInfo | null> {
     !Number.isSafeInteger(versionCode) ||
     versionCode < 1 ||
     typeof value.versionName !== 'string' ||
-    !value.versionName
+    !value.versionName ||
+    typeof certSha256 !== 'string' ||
+    !/^[0-9a-f]{64}$/i.test(certSha256)
   ) {
     throw new TypeError('Android returned invalid installed app information.');
   }
-  return { packageName: value.packageName, versionCode, versionName: value.versionName };
+  return { packageName: value.packageName, versionCode, versionName: value.versionName, certSha256: certSha256.toLowerCase() };
 }
 
 /** Opens Android's app-info page for this installed variant. */
@@ -127,13 +132,19 @@ export const openNativeAppSettings = (): Promise<void> => systemPlugin.openAppSe
 export async function openNativeRelease(value: string): Promise<void> {
   if (!isNative()) throw new Error('Stable release downloads are available only in the Android app.');
   const url = new URL(value);
+  const allowedPaths = new Set([
+    '/ghuumi/reelforge/releases/tag/android-latest',
+    '/ghuumi/reelforge/releases/download/android-latest/ReelForge.apk',
+  ]);
   if (
     url.protocol !== 'https:' ||
     url.hostname !== 'github.com' ||
     url.port ||
     url.username ||
     url.password ||
-    !url.pathname.startsWith('/ghuumi/reelforge/releases/')
+    url.search ||
+    url.hash ||
+    !allowedPaths.has(url.pathname)
   ) {
     throw new TypeError('The Android release URL is not part of the Reelly? repository.');
   }

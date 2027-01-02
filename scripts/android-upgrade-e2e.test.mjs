@@ -3,7 +3,9 @@ import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import sharp from 'sharp';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DevTools, notRespondingWait, openRecoveredVideo, pickerButton, retry } from './android-upgrade-e2e.mjs';
+import {
+  DevTools, notRespondingWait, openRecoveredVideo, parseApkSigner, pickerButton, retry, verifyNativeReleaseBridge,
+} from './android-upgrade-e2e.mjs';
 
 vi.mock('node:child_process', () => ({ execFileSync: vi.fn() }));
 
@@ -38,6 +40,41 @@ describe('the upgrade test’s WebView DevTools connection', () => {
   const cleanup = [];
   afterEach(async () => {
     for (const step of cleanup.splice(0).reverse()) await step();
+  });
+
+  describe('the native release bridge upgrade check', () => {
+    const fingerprint = 'a'.repeat(64);
+    const signer = (number, digest) => `Signer #${number} certificate SHA-256 digest: ${digest}\n`;
+    const packageName = 'io.github.monicariverawork.reelforge.experimental';
+
+    it('reads one APK certificate fingerprint and rejects missing, malformed or multiple signers', () => {
+      expect(parseApkSigner(signer(1, fingerprint.toUpperCase()))).toBe(fingerprint);
+      expect(() => parseApkSigner('')).toThrow(/exactly one valid/);
+      expect(() => parseApkSigner(signer(1, 'short'))).toThrow(/exactly one valid/);
+      expect(() => parseApkSigner(signer(1, fingerprint) + signer(2, fingerprint))).toThrow(/exactly one valid/);
+      expect(() => parseApkSigner(signer(1, fingerprint) + signer(2, ''))).toThrow(/exactly one valid/);
+    });
+
+    it('checks the installed fingerprint and native traversal rejection', async () => {
+      const app = {
+        packageName,
+        evaluate: vi.fn().mockResolvedValueOnce({ packageName, certSha256: fingerprint })
+          .mockResolvedValueOnce('That URL is not a Reelly? release.'),
+      };
+      await expect(verifyNativeReleaseBridge(app, fingerprint)).resolves.toBeUndefined();
+      expect(app.evaluate).toHaveBeenNthCalledWith(1, 'Capacitor.Plugins.ReelForgeSystem.appInfo()');
+      expect(app.evaluate.mock.calls[1][0]).toContain('/releases/%2e%2e/issues');
+    });
+
+    it('fails for an incorrect installed fingerprint or an accepted traversal URL', async () => {
+      const wrongSigner = { packageName, evaluate: vi.fn().mockResolvedValue({ packageName, certSha256: 'b'.repeat(64) }) };
+      await expect(verifyNativeReleaseBridge(wrongSigner, fingerprint)).rejects.toThrow(/did not match/);
+      const accepted = {
+        packageName,
+        evaluate: vi.fn().mockResolvedValueOnce({ packageName, certSha256: fingerprint }).mockResolvedValueOnce(null),
+      };
+      await expect(verifyNativeReleaseBridge(accepted, fingerprint)).rejects.toThrow(/did not reject path traversal/);
+    });
   });
 
   it('fails at once when the WebView closes the socket before it opens', async () => {

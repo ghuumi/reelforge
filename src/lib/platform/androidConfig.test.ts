@@ -126,8 +126,12 @@ describe('Android data origin', () => {
     expect(system).toContain('Settings.ACTION_APPLICATION_DETAILS_SETTINGS');
     expect(system).toContain('getContext().getPackageName()');
     expect(system).toContain('info.getLongVersionCode()');
+    expect(system).toContain('SigningInfo signing = info.signingInfo');
+    expect(system).toContain('signing.hasMultipleSigners()');
+    expect(system).toContain('signers == null || signers.length != 1');
     expect(system).toContain('Intent.ACTION_VIEW');
-    expect(system).toContain('"/ghuumi/reelforge/releases/"');
+    expect(system).toContain('"/ghuumi/reelforge/releases/tag/android-latest"');
+    expect(system).toContain('"/ghuumi/reelforge/releases/download/android-latest/ReelForge.apk"');
   });
 
   it('owns native screen recording through a foreground MediaProjection service', () => {

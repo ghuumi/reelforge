@@ -51,7 +51,8 @@ const fake = vi.hoisted(() => ({
     packageName: 'io.github.monicariverawork.reelforge',
     versionCode: 123,
     versionName: '1.123',
-  } as { packageName: unknown; versionCode: unknown; versionName: unknown },
+    certSha256: 'c'.repeat(64),
+  } as { packageName: unknown; versionCode: unknown; versionName: unknown; certSha256: unknown },
   requests: [] as { url: string; headers: Record<string, string>; method?: string; data?: unknown; dataType?: string; disableRedirects?: boolean }[],
   limitedRequests: [] as { url: string; headers: Record<string, string>; maxBytes: number }[],
   limitedReply: null as null | { status: number; headers: Record<string, string>; url: string; data: string; tooLarge: boolean },
@@ -314,7 +315,17 @@ describe('sharing a file from the Android app', () => {
         .rejects.toThrow(/not part of/);
       await expect(openNativeRelease('https://github.com.evil.test/ghuumi/reelforge/releases/tag/android-latest'))
         .rejects.toThrow(/not part of/);
+      await expect(openNativeRelease(`${url}?download=1`)).rejects.toThrow(/not part of/);
       expect(fake.openedReleases).toEqual([url]);
+    });
+
+    it('fails closed when the installed certificate is absent or malformed', async () => {
+      const original = fake.appInfo;
+      fake.appInfo = { ...original, certSha256: undefined };
+      await expect(nativeAppInfo()).rejects.toThrow(/invalid installed app information/);
+      fake.appInfo = { ...original, certSha256: 'd'.repeat(63) };
+      await expect(nativeAppInfo()).rejects.toThrow(/invalid installed app information/);
+      fake.appInfo = original;
     });
   });
 
