@@ -17,7 +17,8 @@ import { StorageAccountSheet } from '../accounts/StorageAccountSheet';
 
 const harness = vi.hoisted(() => ({
   slots: [] as unknown[], cursor: 0, dirty: false,
-  effects: [] as (() => void)[], connection: null as CloudConnection | null,
+  effects: [] as (() => void)[], cleanups: new Map<number, () => void>(),
+  connection: null as CloudConnection | null,
   library: null as CloudConnection | null,
 }));
 vi.mock('react', async (original) => ({
@@ -34,12 +35,17 @@ vi.mock('react', async (original) => ({
     const index = harness.cursor++;
     return harness.slots[index] ??= { current };
   },
-  useEffect: (effect: () => void, deps: unknown[]) => {
+  useEffect: (effect: () => void | (() => void), deps: unknown[]) => {
     const index = harness.cursor++;
     const previous = harness.slots[index] as unknown[] | undefined;
     if (!previous || deps.some((value, i) => !Object.is(value, previous[i]))) {
       harness.slots[index] = deps;
-      harness.effects.push(effect);
+      harness.effects.push(() => {
+        harness.cleanups.get(index)?.();
+        harness.cleanups.delete(index);
+        const cleanup = effect();
+        if (cleanup) harness.cleanups.set(index, cleanup);
+      });
     }
   },
   useMemo: (compute: () => unknown) => compute(),
@@ -130,8 +136,9 @@ function showReadFiles() {
 function installCloudHistory(state: unknown = null, deferFrames = false) {
   let current = state;
   let scrollY = 128;
+  let lastFrame = 0;
   const listeners = new Set<() => void>();
-  const frames: FrameRequestCallback[] = [];
+  const frames = new Map<number, FrameRequestCallback>();
   const scrollTo = vi.fn((options: ScrollToOptions) => {
     scrollY = typeof options.top === 'number' ? options.top : scrollY;
   });
@@ -148,16 +155,21 @@ function installCloudHistory(state: unknown = null, deferFrames = false) {
     setTimeout: (callback: TimerHandler, delay?: number) => setTimeout(callback, delay),
     clearTimeout: (id: number) => clearTimeout(id),
     requestAnimationFrame: (callback: FrameRequestCallback) => {
-      if (deferFrames) frames.push(callback);
+      const id = ++lastFrame;
+      if (deferFrames) frames.set(id, callback);
       else callback(0);
-      return 1;
+      return id;
     },
-    cancelAnimationFrame: vi.fn(),
+    cancelAnimationFrame: vi.fn((id: number) => { frames.delete(id); }),
   });
   return {
     state: () => current, scrollTo,
     setScroll: (value: number) => { scrollY = value; for (const listener of listeners) listener(); },
-    flushFrames: () => { for (const callback of frames.splice(0)) callback(0); },
+    flushFrames: () => {
+      const queued = [...frames.values()];
+      frames.clear();
+      for (const callback of queued) callback(0);
+    },
   };
 }
 beforeEach(() => {
@@ -166,6 +178,7 @@ beforeEach(() => {
   vi.mocked(afterClosing).mockImplementation(async () => {});
   harness.slots = [];
   harness.effects = [];
+  harness.cleanups.clear();
   harness.connection = source;
   harness.library = null;
   const values = new Map<string, string>();
@@ -413,6 +426,24 @@ it('uses a bounded fallback when an older position has no page count', async () 
   await settle(60);
   expect(listCloudFiles).toHaveBeenCalledTimes(5);
   expect(window.scrollTo).toHaveBeenCalledWith({ top: 640 });
+});
+
+it('keeps the queued scroll restoration when a missing anchor falls back to the last loaded entry', async () => {
+  const kept = { ...file, path: 'Reels/kept.mp4', name: 'kept.mp4' };
+  const browser = installCloudHistory({
+    rfCloudBrowse: {
+      target: source.containerUrl, prefix: 'Reels/', scope: 'folder', query: '', kind: 'all',
+      range: null, readState: null, anchorPath: 'Reels/deleted.mp4', scrollY: 640, loadedPages: 1,
+    },
+  }, true);
+  vi.mocked(listCloudFiles).mockResolvedValue({ files: [kept], folders: [], nextMarker: null, prefix: 'Reels/' });
+
+  render();
+  await settle();
+  browser.flushFrames();
+
+  expect(browser.scrollTo).toHaveBeenCalledWith({ top: 640 });
+  expect(browser.state()).toMatchObject({ rfCloudBrowse: { anchorPath: kept.path, scrollY: 640 } });
 });
 
 it('restores anchors beyond twenty pages when those pages were previously loaded', async () => {

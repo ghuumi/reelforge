@@ -487,10 +487,15 @@ export function CloudExplorer() {
         return;
       }
     }
+    const restoredAnchor = missingAnchor ? entries.at(-1)?.path ?? null : anchorPath;
+    if (restoredAnchor !== anchorPath) {
+      // Changing anchorPath re-runs this effect, which would cancel a frame queued now.
+      // Keep the pending position so that re-run restores it.
+      setAnchorPath(restoredAnchor);
+      return;
+    }
     pendingRestore.current = null;
     restoreMarker.current = null;
-    const restoredAnchor = missingAnchor ? entries.at(-1)?.path ?? null : anchorPath;
-    if (restoredAnchor !== anchorPath) setAnchorPath(restoredAnchor);
     let frame = 0;
     let timer = 0;
     const position = (scrollY: number): BrowsePosition => ({
