@@ -4,7 +4,7 @@ import {
   restoreCloudConnection, signedBlobUrl, type AzureBlobConnection, type DownloadOptions, type ListOptions,
 } from '../storage/cloudStorage';
 import {
-  downloadLibraryFile, listLibrary, readLibraryConnection, restoreLibraryConnection, type LibraryConnection,
+  downloadLibraryFile, listLibrary, readLibraryConnection, restoreLibraryConnection, signedLibraryUrl, type LibraryConnection,
 } from '../storage/cloudLibrary';
 import { CLOUD_BROWSE_SOURCE_KEY } from './connectionSettings';
 
@@ -57,3 +57,9 @@ export const downloadCloudFile = (connection: CloudConnection, path: string, opt
   connection.provider === 'streamstudio-library' ? downloadLibraryFile(connection, path, options) : downloadAzureBlob(connection, path, options);
 export const signedCloudUrl = (connection: CloudConnection, path: string) =>
   connection.provider === 'streamstudio-library' ? null : signedBlobUrl(connection, path);
+
+export async function previewCloudUrl(connection: CloudConnection, path: string, signal?: AbortSignal, refresh = false): Promise<string | null> {
+  return connection.provider === 'streamstudio-library'
+    ? signedLibraryUrl(connection, path, signal, refresh)
+    : signedBlobUrl(connection, path);
+}

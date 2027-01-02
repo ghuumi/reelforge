@@ -835,6 +835,8 @@ export interface CloudFile {
   /** milliseconds since the epoch, or null when Azure sent no date */
   modified: number | null;
   contentType: string;
+  /** Broker asset revision for shared-library activity identity. */
+  assetVersion?: number;
 }
 
 export type CloudEntry = CloudFolder | CloudFile;

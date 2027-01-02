@@ -94,6 +94,16 @@ describe('filtering and sorting', () => {
     expect(filterEntries(entries, { query: 'exp', kind: 'video' }).map((e) => e.name)).toEqual(['exports']);
   });
 
+  it('filters files by read state without hiding folders', () => {
+    const read = file('read.mp4');
+    const unread = file('unread.mp4');
+    const input = [folder('exports'), read, unread];
+    const options = { query: '', kind: 'all' as const, readState: 'unread' as const,
+      readStateOf: (entry: CloudFile) => entry === read ? 'read' as const : 'unread' as const };
+    expect(filterEntries(input, options)).toEqual([input[0], unread]);
+    expect(filterEntries(input, { ...options, readState: 'read' })).toEqual([input[0], read]);
+  });
+
   it('keeps only files modified within the chosen local days, plus folders', () => {
     const input = [
       folder('exports'),

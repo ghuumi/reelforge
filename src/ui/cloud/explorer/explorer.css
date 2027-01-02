@@ -302,6 +302,22 @@
   line-height: 1.25;
 }
 
+.cx-filter-button {
+  position: relative;
+  color: var(--dim);
+}
+
+.cx-filter-button[data-active]::after {
+  content: '';
+  position: absolute;
+  top: 9px;
+  right: 9px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
 .cx-name small {
   overflow: hidden;
   font-size: 12px;
@@ -309,6 +325,25 @@
   font-variant-numeric: tabular-nums;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.cx-read-state {
+  display: flex;
+  align-items: center;
+}
+
+.cx-read-state::before {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.cx-read-state[data-state='read']::before {
+  background: var(--dim);
 }
 
 .cx-grid .cx-open:active .cx-thumb {

@@ -196,6 +196,14 @@ A cancelled upload can leave a pending broker reservation;
 retrying the same file uses the broker's existing deduplication/reservation
 behavior. Broker space limits and permission failures are shown explicitly.
 
+The Cloud files list requests short-lived download grants only for nearby image/video
+thumbnails, caches them in memory until near expiry and never sends broker credentials
+to Blob Storage. A successful device save, or an accepted new-project handoff, records
+the file as `read` in device-local cloud activity. The default **View Unread** filter
+hides those files without deleting anything; unchecking it from the filter sheet shows
+read and unread files together. A project start pushes the editor route so Back returns
+to the same cloud folder, filters and scroll position.
+
 Shared library Microsoft sign-in is currently supported only in Android.
 Web/iOS do not claim this connection works; direct Azure container SAS remains
 available. Direct Azure Microsoft sign-in also remains available on Android.
