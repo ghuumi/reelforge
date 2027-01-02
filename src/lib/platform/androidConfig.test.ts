@@ -190,6 +190,15 @@ describe('Android data origin', () => {
     expect(system).toContain('connection.setReadTimeout(Math.min(RELEASE_INACTIVITY_TIMEOUT_MS, remaining))');
   });
 
+  // Validation failures refresh stale metadata; network failures do not, so a size mismatch must never look like one.
+  it('reports a short body that ends without a declared length as a metadata mismatch', () => {
+    const system = read(`${JAVA_DIR}/ReelForgeSystemPlugin.java`);
+    expect(system).toMatch(
+      /if \(total < expectedSize\) \{\s*\/\/[^\r\n]*\s*if \(contentLength < 0\) throw new ReleaseValidationException\("Release size does not match metadata\."\);\s*throw new IOException\("Release download ended before all bytes arrived\."\);\s*\}/,
+    );
+    expect(system).toContain('if (contentLength >= 0 && contentLength != expectedSize) {');
+  });
+
   it('defers the verified installer handoff across pause and cancels it on destruction', () => {
     const system = read(`${JAVA_DIR}/ReelForgeSystemPlugin.java`);
     expect(system).toContain('getBridge().executeOnMainThread(this::resumeReleaseHandoffs)');

@@ -66,7 +66,7 @@ public class LegacyBackgroundDownloadMigrationTest {
         assertTrue(outside.mkdirs());
         File outsideFile = new File(outside, "keep.txt");
         Files.write(outsideFile.toPath(), "keep".getBytes(StandardCharsets.UTF_8));
-        Files.createSymbolicLink(new File(known, "redirect").toPath(), outside.toAbsolutePath());
+        Files.createSymbolicLink(new File(known, "redirect").toPath(), outside.toPath().toAbsolutePath());
 
         LegacyBackgroundDownloadMigration.deleteOwnedTree(root, known);
 

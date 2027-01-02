@@ -426,9 +426,20 @@ SHA-256, and metadata is usable only for an exact, well-formed match; missing
 certificate data, signer mismatch and multiple signers fail closed. Experimental
 is identified by its separate package and never receives Stable release prompts.
 Downloads are bound to the advertised APK bytes: native Android verifies the
-private cached file before handing its content URI to the installer. Confirmed
-metadata or APK validation failures clear cached availability; network failures
-preserve the last validated notice.
+private cached file before handing its content URI to the installer. The download
+deadline scales with the advertised size (an assumed 1 Mibit/s link plus five
+minutes, never under ten minutes) and a connection that stalls for a minute times
+out. Installs run one at a time, a repeat request for the same release shares the
+running download, and the Home notice and Settings row stay disabled with a
+"Downloading update" state until the installer opens. Android can silently block
+an installer started from the background, so a download that finishes while the
+app is paused waits for the activity to resume before handing off. Confirmed
+metadata or APK validation failures clear cached availability; a body whose size
+differs from the metadata counts as one, including a short body that ends cleanly
+without a declared length. When a cached APK fails validation the app forces one
+fresh metadata check and retries once only if the refreshed release is a
+different, compatible and newer APK. Network failures preserve the last validated
+notice.
 
 Android's `MainActivity` is a `BridgeActivity` with no separate native editor. The
 origin, package ID and app build variants are treated as persistence invariants:

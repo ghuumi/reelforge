@@ -339,7 +339,11 @@ public final class ReelForgeSystemPlugin extends Plugin {
                             output.write(buffer, 0, count);
                         }
                     }
-                    if (total < expectedSize) throw new IOException("Release download ended before all bytes arrived.");
+                    if (total < expectedSize) {
+                        // With no declared length the server ended the body itself (a dropped connection throws), so the metadata is stale.
+                        if (contentLength < 0) throw new ReleaseValidationException("Release size does not match metadata.");
+                        throw new IOException("Release download ended before all bytes arrived.");
+                    }
                     if (!hex(digest.digest()).equals(expectedHash)) {
                         throw new ReleaseValidationException("Release bytes do not match metadata.");
                     }

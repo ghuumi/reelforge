@@ -47,12 +47,16 @@ are packaged into the APK and updated with the APK itself. Stable Android instea
 checks the public `android-latest` release's `ReelForge.json`, throttled to six
 hours and cached locally. Native Android downloads the advertised APK into private
 cache, verifies its size, SHA-256, package, version and signing certificate, then
-opens that file in Android's installer. If a download finishes while the app is
-backgrounded, the verified file waits until the activity resumes; the download
-action stays busy until the installer handoff. Allow Reelly? to install unknown apps when
-Android requests it. A replaced APK is rejected rather than downloaded through an
-unverified browser URL. It reads Android PackageManager rather than inferring the installed version from the
-web build, so Experimental never receives a Stable update prompt.
+opens that file in Android's installer. The download deadline grows with the APK
+size, so slow links have time to finish, and the app shows "Downloading update"
+until the installer opens. If a download finishes while the app is backgrounded,
+the verified file waits until the activity resumes, because Android can silently
+block an installer started from the background. Allow Reelly? to install unknown
+apps when Android requests it. A replaced APK is rejected rather than downloaded
+through an unverified browser URL; the app then rechecks the release metadata
+once and retries only if a different, newer APK is now advertised. It reads
+Android PackageManager rather than inferring the installed version from the web
+build, so Experimental never receives a Stable update prompt.
 
 ## TypeScript
 
