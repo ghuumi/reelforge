@@ -35,19 +35,19 @@ function legacyLibraryActivityKey(key: string): string | null {
   }
 }
 
+/** A versionless record can't be tied to one revision: it keeps its badges but never marks a revision read. */
 function migrateLegacyLibraryActivity(key: string, saved: string | null): string | null {
   const legacyKey = legacyLibraryActivityKey(key);
   if (legacyKey === null) return saved;
   const legacy = localStorage.getItem(legacyKey);
   if (legacy === null) return saved;
-  if (saved === null) localStorage.setItem(key, legacy);
+  const migrated = saved ?? JSON.stringify({ ...parseCloudActivity(legacy), readState: CloudReadState.Unread });
+  if (saved === null) localStorage.setItem(key, migrated);
   localStorage.removeItem(legacyKey);
-  return saved ?? legacy;
+  return migrated;
 }
 
-export function readCloudActivity(key: string): CloudActivity {
-  const saved = migrateLegacyLibraryActivity(key, localStorage.getItem(key));
-  if (saved === null) return {};
+function parseCloudActivity(saved: string): CloudActivity {
   const value: unknown = JSON.parse(saved);
   if (typeof value !== 'object' || value === null) throw new Error('Invalid local cloud activity');
   const readState = 'readState' in value ? value.readState : undefined;
@@ -70,6 +70,11 @@ export function readCloudActivity(key: string): CloudActivity {
     activity.readState = CloudReadState.Read;
   }
   return activity;
+}
+
+export function readCloudActivity(key: string): CloudActivity {
+  const saved = migrateLegacyLibraryActivity(key, localStorage.getItem(key));
+  return saved === null ? {} : parseCloudActivity(saved);
 }
 
 function saveCloudActivity(key: string, activity: CloudActivity): CloudActivity {

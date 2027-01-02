@@ -9,6 +9,10 @@ const connection: AzureSasConnection = {
 const file: CloudFile = {
   kind: 'file', name: 'clip.mp4', path: 'Clips/clip.mp4', contentType: 'video/mp4', size: 10, modified: 100,
 };
+const library = {
+  provider: 'streamstudio-library', tenantId: 'tenant', clientId: 'client',
+  serviceAddress: 'https://library.example.test/', remembered: true,
+} as const;
 beforeEach(() => {
   const values = new Map<string, string>();
   vi.stubGlobal('localStorage', {
@@ -51,10 +55,6 @@ it('isolates sources, file paths and replacements but not refreshed SAS credenti
 });
 
 it('treats a new shared-library asset version as unread without changing direct identities', () => {
-  const library = {
-    provider: 'streamstudio-library', tenantId: 'tenant', clientId: 'client',
-    serviceAddress: 'https://library.example.test/', remembered: true,
-  } as const;
   const first = { ...file, assetVersion: 1 };
   const replacement = { ...first, assetVersion: 2 };
   const key = cloudActivityKey(library, first);
@@ -64,22 +64,46 @@ it('treats a new shared-library asset version as unread without changing direct 
   expect(cloudActivityKey(library, file)).not.toBe(key);
 });
 
-it('migrates versionless shared-library activity once so replacements remain unread', () => {
-  const library = {
-    provider: 'streamstudio-library', tenantId: 'tenant', clientId: 'client',
-    serviceAddress: 'https://library.example.test/', remembered: true,
-  } as const;
+it('keeps the badges of versionless shared-library activity without marking a revision read', () => {
   const legacyKey = cloudActivityKey(library, file);
-  recordCloudActivity(legacyKey, 'downloadedAt');
-  recordCloudActivity(legacyKey, 'projectCreatedAt');
+  localStorage.setItem(legacyKey, '{"downloadedAt":123,"projectCreatedAt":456}');
 
-  const firstKey = cloudActivityKey(library, { ...file, assetVersion: 1 });
-  const migrated = readCloudActivity(firstKey);
-  expect(migrated).toMatchObject({
-    readState: 'read', downloadedAt: expect.any(Number), projectCreatedAt: expect.any(Number),
-  });
+  // Whichever revision is read first may be a same-size replacement of the file that was downloaded.
+  const key = cloudActivityKey(library, { ...file, assetVersion: 2 });
+  const unread = { readState: 'unread', downloadedAt: 123, projectCreatedAt: 456 };
+  const migrated = readCloudActivity(key);
+  expect(migrated).toEqual(unread);
+  expect(cloudReadState(migrated)).toBe('unread');
   expect(localStorage.getItem(legacyKey)).toBeNull();
-  expect(cloudReadState(readCloudActivity(cloudActivityKey(library, { ...file, assetVersion: 2 })))).toBe('unread');
+  expect(readCloudActivity(key)).toEqual(unread);
+  expect(readCloudActivity(cloudActivityKey(library, { ...file, assetVersion: 3 }))).toEqual({});
+
+  const read = { ...unread, readState: 'read' };
+  expect(markCloudActivityRead(key)).toEqual(read);
+  expect(readCloudActivity(key)).toEqual(read);
+});
+
+it('lets an existing versioned record win over a versionless one', () => {
+  const legacyKey = cloudActivityKey(library, file);
+  const key = cloudActivityKey(library, { ...file, assetVersion: 2 });
+  localStorage.setItem(legacyKey, '{"downloadedAt":123}');
+  localStorage.setItem(key, '{"readState":"read","projectCreatedAt":456}');
+  expect(readCloudActivity(key)).toEqual({ readState: 'read', projectCreatedAt: 456 });
+  expect(localStorage.getItem(legacyKey)).toBeNull();
+});
+
+it('leaves versionless shared-library activity in place when it is invalid or cannot be moved', () => {
+  const legacyKey = cloudActivityKey(library, file);
+  const key = cloudActivityKey(library, { ...file, assetVersion: 2 });
+  localStorage.setItem(legacyKey, '{"downloadedAt":"wrong"}');
+  expect(() => readCloudActivity(key)).toThrow('Invalid local cloud activity');
+  expect(localStorage.getItem(legacyKey)).toBe('{"downloadedAt":"wrong"}');
+  expect(localStorage.getItem(key)).toBeNull();
+
+  localStorage.setItem(legacyKey, '{"downloadedAt":123}');
+  vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('Full'); });
+  expect(() => readCloudActivity(key)).toThrow('Full');
+  expect(localStorage.getItem(legacyKey)).toBe('{"downloadedAt":123}');
 });
 
 it('surfaces invalid or unavailable local storage instead of silently reporting success', () => {

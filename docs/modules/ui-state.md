@@ -487,6 +487,8 @@ to the container.
   starts mark them `read`. The filter icon's sheet combines **View Unread** with the
   date picker. The default checked state filters out read files without deleting them.
   Shared-library activity distinguishes asset versions, so a replacement appears unread.
+  A record saved before versions were tracked keeps its Downloaded and Project created
+  badges but stays unread, because it cannot be tied to one revision.
 - Selection is a set of blob paths. The circle toggles a file. Once anything is
   selected a tap on any file toggles it; with nothing selected it opens
   `CloudFileSheet`. `Item` is memoised so transfer progress does not redraw a long
