@@ -131,7 +131,12 @@ describe('Android data origin', () => {
     expect(system).toContain('signers == null || signers.length != 1');
     expect(system).toContain('Intent.ACTION_VIEW');
     expect(system).toContain('"/ghuumi/reelforge/releases/tag/android-latest"');
-    expect(system).toContain('"/ghuumi/reelforge/releases/download/android-latest/ReelForge.apk"');
+    expect(system).toContain('"https://github.com/ghuumi/reelforge/releases/download/android-latest/ReelForge.apk"');
+    expect(system).toContain('downloadRelease(pending, size, hash)');
+    expect(system).toContain('verifyRelease(file, version, certificate)');
+    expect(system).toContain('FileProvider.getUriForFile');
+    expect(system).toContain('releaseWorker.execute(() ->');
+    expect(system).toContain('releaseWorker.shutdownNow()');
   });
 
   it('owns native screen recording through a foreground MediaProjection service', () => {

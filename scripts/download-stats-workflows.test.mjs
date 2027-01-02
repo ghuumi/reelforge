@@ -9,11 +9,23 @@ const read = (path) => readFileSync(new URL(path, root), 'utf8').replace(/\r\n/g
 /** The indented lines under a top-level key such as `on:` or `permissions:`. */
 const section = (yaml, key) => yaml.match(new RegExp(`^${key}:[^\\S\\n]*\\n((?:[^\\S\\n]+.*\\n|\\n)+)`, 'm'))?.[1] ?? '';
 
+const publishStep = (yaml) => yaml.match(/^ {6}- name: Publish the "Latest Android app" release\n[\s\S]*?(?=^ {6}- |^ {2}\S|(?![\s\S]))/m)?.[0] ?? '';
+
+const expectPublishMetadata = (yaml) => {
+  const publish = publishStep(yaml);
+  expect(publish).toContain('--arg packageName "io.github.monicariverawork.reelforge"');
+  expect(publish).toContain('--arg fileName "ReelForge.apk"');
+  expect(publish).toContain('--arg certSha256 "$CERT_SHA256"');
+  expect(publish).toContain('certSha256: $certSha256');
+  expect(publish).toContain('> ReelForge.json');
+  expect(publish).toContain('gh release create android-latest ReelForge.apk ReelForge.json');
+};
+
 // These are the places where the workflows and scripts/download-stats.mjs have to agree. Each one fails
 // quietly in CI (a dropped count, a missing weekly issue), so they are checked here instead.
 describe('download count carried across releases', () => {
   const workflow = read('.github/workflows/android.yml');
-  const publish = workflow.slice(workflow.indexOf('- name: Publish the "Latest Android app" release'));
+  const publish = publishStep(workflow);
 
   it('asks the script for the old release count and puts it in the new notes', () => {
     expect(publish).toContain('node scripts/download-stats.mjs bank');
@@ -40,7 +52,7 @@ describe('download count carried across releases', () => {
 // The version code is the run number plus an offset; run numbers restart if a workflow is renamed, and Android refuses a lower code.
 describe('APK version code and checksum', () => {
   const workflow = read('.github/workflows/android.yml');
-  const publish = workflow.slice(workflow.indexOf('- name: Publish the "Latest Android app" release'));
+  const publish = publishStep(workflow);
   const experimental = read('.github/workflows/experimental.yml');
 
   it('refuses to replace a newer Stable release before deleting it', () => {
@@ -86,11 +98,18 @@ describe('APK version code and checksum', () => {
   });
 
   it('publishes signed release metadata for the in-app Android update feed', () => {
-    expect(publish).toContain('--arg packageName "io.github.monicariverawork.reelforge"');
-    expect(publish).toContain('--arg fileName "ReelForge.apk"');
-    expect(publish).toContain('--arg certSha256 "$CERT_SHA256"');
-    expect(publish).toContain('> ReelForge.json');
-    expect(publish).toContain('gh release create android-latest ReelForge.apk ReelForge.json');
+    expectPublishMetadata(workflow);
+  });
+
+  it('rejects missing release metadata certificate even when storage still supplies it', () => {
+    const arg = '--arg certSha256 "$CERT_SHA256"';
+    const broken = workflow.replace(arg, '');
+    expect(publishStep(broken)).not.toContain(arg);
+    expect(broken.slice(broken.indexOf('\n  storage:\n'))).toContain(arg);
+    expect(() => expectPublishMetadata(broken)).toThrow();
+    const withoutField = workflow.replace('certSha256: $certSha256, ', '');
+    expect(publishStep(withoutField)).toContain(arg);
+    expect(() => expectPublishMetadata(withoutField)).toThrow();
   });
 
   it('rechecks the published Stable release before uploading to storage', () => {

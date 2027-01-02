@@ -417,6 +417,10 @@ repository's signed APK. The installed app also exposes its signing-certificate
 SHA-256, and metadata is usable only for an exact, well-formed match; missing
 certificate data, signer mismatch and multiple signers fail closed. Experimental
 is identified by its separate package and never receives Stable release prompts.
+Downloads are bound to the advertised APK bytes: native Android verifies the
+private cached file before handing its content URI to the installer. Confirmed
+metadata or APK validation failures clear cached availability; network failures
+preserve the last validated notice.
 
 Android's `MainActivity` is a `BridgeActivity` with no separate native editor. The
 origin, package ID and app build variants are treated as persistence invariants:

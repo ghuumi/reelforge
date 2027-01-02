@@ -421,6 +421,28 @@ export async function verifyNativeReleaseBridge(app, expected) {
   if (!rejection?.includes('That URL is not a Reelly? release.')) {
     throw new Error(`The native release bridge did not reject path traversal: ${rejection}`);
   }
+
+  const invalid = await app.evaluate(`(async () => {
+    const valid = { sha256: 'a'.repeat(64), certSha256: 'b'.repeat(64), size: 1, versionCode: 1 };
+    const cases = [
+      { ...valid, sha256: 'bad' },
+      { ...valid, size: -1 },
+      { ...valid, versionCode: 1.5 },
+      ...(${JSON.stringify(app.packageName)}.endsWith('.experimental') ? [valid] : [])
+    ];
+    return Promise.all(cases.map(async (options) => {
+      try {
+        await Capacitor.Plugins.ReelForgeSystem.installRelease(options);
+        return null;
+      } catch (error) {
+        return error?.code ?? null;
+      }
+    }));
+  })()`);
+  const count = app.packageName.endsWith('.experimental') ? 4 : 3;
+  if (!Array.isArray(invalid) || invalid.length !== count || invalid.some(code => code !== 'RELEASE_VALIDATION_FAILED')) {
+    throw new Error(`The native release bridge accepted invalid metadata or a non-Stable install: ${JSON.stringify(invalid)}`);
+  }
 }
 
 async function clickButton(app, label) {

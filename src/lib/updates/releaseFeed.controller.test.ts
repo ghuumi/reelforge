@@ -32,7 +32,7 @@ vi.mock('../platform/native', () => ({
       headers: { 'Content-Type': 'application/json' },
     });
   }),
-  openNativeRelease: vi.fn(async () => undefined),
+  installNativeRelease: vi.fn(async (_release: { sha256: string; size: number; versionCode: number; certSha256: string }) => undefined),
 }));
 
 function memoryStorage(): Storage {

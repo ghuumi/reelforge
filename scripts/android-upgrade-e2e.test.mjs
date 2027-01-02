@@ -55,15 +55,17 @@ describe('the upgrade test’s WebView DevTools connection', () => {
       expect(() => parseApkSigner(signer(1, fingerprint) + signer(2, ''))).toThrow(/exactly one valid/);
     });
 
-    it('checks the installed fingerprint and native traversal rejection', async () => {
+    it('checks the installed fingerprint and rejects traversal and invalid installer requests', async () => {
       const app = {
         packageName,
         evaluate: vi.fn().mockResolvedValueOnce({ packageName, certSha256: fingerprint })
-          .mockResolvedValueOnce('That URL is not a Reelly? release.'),
+          .mockResolvedValueOnce('That URL is not a Reelly? release.')
+          .mockResolvedValueOnce(Array(4).fill('RELEASE_VALIDATION_FAILED')),
       };
       await expect(verifyNativeReleaseBridge(app, fingerprint)).resolves.toBeUndefined();
       expect(app.evaluate).toHaveBeenNthCalledWith(1, 'Capacitor.Plugins.ReelForgeSystem.appInfo()');
       expect(app.evaluate.mock.calls[1][0]).toContain('/releases/%2e%2e/issues');
+      expect(app.evaluate.mock.calls[2][0]).toContain('ReelForgeSystem.installRelease(options)');
     });
 
     it('fails for an incorrect installed fingerprint or an accepted traversal URL', async () => {
@@ -74,6 +76,16 @@ describe('the upgrade test’s WebView DevTools connection', () => {
         evaluate: vi.fn().mockResolvedValueOnce({ packageName, certSha256: fingerprint }).mockResolvedValueOnce(null),
       };
       await expect(verifyNativeReleaseBridge(accepted, fingerprint)).rejects.toThrow(/did not reject path traversal/);
+    });
+
+    it('fails if the native bridge accepts an invalid installer request', async () => {
+      const app = {
+        packageName,
+        evaluate: vi.fn().mockResolvedValueOnce({ packageName, certSha256: fingerprint })
+          .mockResolvedValueOnce('That URL is not a Reelly? release.')
+          .mockResolvedValueOnce(['RELEASE_VALIDATION_FAILED', null, 'RELEASE_VALIDATION_FAILED', 'RELEASE_VALIDATION_FAILED']),
+      };
+      await expect(verifyNativeReleaseBridge(app, fingerprint)).rejects.toThrow(/accepted invalid metadata/);
     });
   });
 

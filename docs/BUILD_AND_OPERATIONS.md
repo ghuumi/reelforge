@@ -37,8 +37,11 @@ as plain legal documents instead of being rewritten to `index.html`.
 Capacitor builds intentionally skip service-worker registration. Their web files
 are packaged into the APK and updated with the APK itself. Stable Android instead
 checks the public `android-latest` release's `ReelForge.json`, throttled to six
-hours and cached locally, and opens the matching APK in Android's browser. It
-reads Android PackageManager rather than inferring the installed version from the
+hours and cached locally. Native Android downloads the advertised APK into private
+cache, verifies its size, SHA-256, package, version and signing certificate, then
+opens that file in Android's installer. Allow Reelly? to install unknown apps when
+Android requests it. A replaced APK is rejected rather than downloaded through an
+unverified browser URL. It reads Android PackageManager rather than inferring the installed version from the
 web build, so Experimental never receives a Stable update prompt.
 
 ## TypeScript

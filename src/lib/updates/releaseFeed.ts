@@ -5,7 +5,7 @@
  * URL. The feed validates that metadata, compares it with Android's installed
  * package information, and keeps only a short device-local cache.
  */
-import { isNative, nativeAppInfo, nativeFetch, openNativeRelease, type NativeAppInfo } from '../platform/native';
+import { isNative, nativeAppInfo, nativeFetch, installNativeRelease, type NativeAppInfo } from '../platform/native';
 import { useApp, type AndroidReleaseInfo, type AndroidUpdateState } from '../../state/app';
 
 export const STABLE_ANDROID_PACKAGE = 'io.github.monicariverawork.reelforge';
@@ -20,6 +20,10 @@ const CACHE_KEY = 'rf-android-release-feed-v1';
 const CACHE_VERSION = 1;
 const HASH = /^[0-9a-f]{64}$/i;
 let memoryCache: CachedRelease | null = null;
+let cacheRejected = false;
+let rejectionGeneration = 0;
+
+class ReleaseValidationError extends Error {}
 
 type Request = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 interface CachedRelease {
@@ -108,7 +112,18 @@ export async function fetchLatestAndroidRelease(request: Request = nativeFetch):
     },
   });
   if (!response.ok) throw new Error(`The Android release feed returned ${response.status}.`);
-  return parseAndroidReleaseMetadata(await response.json() as unknown);
+  let metadata: unknown;
+  try {
+    metadata = await response.json() as unknown;
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    throw new ReleaseValidationError('The Android release metadata is not valid JSON.', { cause: error });
+  }
+  try {
+    return parseAndroidReleaseMetadata(metadata);
+  } catch (error) {
+    throw new ReleaseValidationError('The Android release metadata failed validation.', { cause: error });
+  }
 }
 
 /** Compares two Android version codes without treating version names as semantic versions. */
@@ -119,6 +134,7 @@ export function isAndroidReleaseNewer(release: AndroidReleaseInfo, installedVers
 }
 
 function readCache(isCompatible: (release: AndroidReleaseInfo) => boolean): CachedRelease | null {
+  if (cacheRejected) return null;
   try {
     const raw = localStorage.getItem(CACHE_KEY);
     if (!raw) return validMemoryCache(isCompatible);
@@ -161,6 +177,18 @@ function writeCache(checkedAt: number, release: AndroidReleaseInfo) {
   } catch (error) {
     console.warn('Could not cache the Android release feed', error);
   }
+}
+
+function rejectCachedRelease() {
+  rejectionGeneration++;
+  memoryCache = null;
+  cacheRejected = true;
+  try {
+    localStorage.removeItem(CACHE_KEY);
+  } catch (error) {
+    console.warn('Could not remove rejected Android release metadata', error);
+  }
+  updateState({ status: 'error', latestRelease: null, checkedAt: null });
 }
 
 function updateState(patch: Partial<AndroidUpdateState>) {
@@ -211,6 +239,7 @@ async function stableIdentity(): Promise<NativeAppInfo | null> {
 export async function checkForAndroidReleaseUpdate(force = false): Promise<boolean> {
   if (checking) return checking;
   checking = (async () => {
+    const generation = rejectionGeneration;
     let info: NativeAppInfo | null;
     try {
       info = await stableIdentity();
@@ -230,16 +259,20 @@ export async function checkForAndroidReleaseUpdate(force = false): Promise<boole
     try {
       const release = await fetchLatestAndroidRelease();
       if (!isAndroidReleaseCertificateMatch(release, info)) {
-        throw new Error('The Android release is signed with a different certificate.');
+        throw new ReleaseValidationError('The Android release is signed with a different certificate.');
       }
+      if (generation !== rejectionGeneration) return false;
       const checkedAt = Date.now();
       memoryCache = { version: CACHE_VERSION, checkedAt, release };
+      cacheRejected = false;
       writeCache(checkedAt, release);
       useApp.setState({ androidUpdate: stableState(info, release, checkedAt) });
       return true;
     } catch (error) {
       console.warn('Could not refresh the Android release feed', error);
-      updateState({ status: 'error' });
+      if (generation !== rejectionGeneration) return false;
+      if (error instanceof ReleaseValidationError) rejectCachedRelease();
+      else updateState({ status: 'error' });
       return false;
     }
   })();
@@ -250,10 +283,30 @@ export async function checkForAndroidReleaseUpdate(force = false): Promise<boole
   }
 }
 
-/** Opens the validated APK in Android's browser/package installer flow. */
+let installing: Promise<void> | null = null;
+
+/** Downloads and verifies the exact advertised APK before opening Android's installer. */
 export async function openAndroidReleaseDownload(release: AndroidReleaseInfo): Promise<void> {
   if (release.downloadUrl !== ANDROID_RELEASE_DOWNLOAD_URL) throw new TypeError('This is not the Stable Android release.');
-  await openNativeRelease(release.downloadUrl);
+  if (cacheRejected) throw new ReleaseValidationError('The Android release was rejected. Check for updates again.');
+  if (installing) return installing;
+  installing = (async () => {
+    try {
+      await installNativeRelease(release);
+    } catch (error) {
+      const current = useApp.getState().androidUpdate.latestRelease;
+      if (
+        object(error)?.code === 'RELEASE_VALIDATION_FAILED' &&
+        (!current || (current.sha256 === release.sha256 && current.versionCode === release.versionCode))
+      ) rejectCachedRelease();
+      throw error;
+    }
+  })();
+  try {
+    await installing;
+  } finally {
+    installing = null;
+  }
 }
 
 let started = false;

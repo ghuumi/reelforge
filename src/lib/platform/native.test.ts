@@ -9,6 +9,7 @@ import {
   nativeOtherInstalls,
   openNativeInstall,
   openNativeRelease,
+  installNativeRelease,
   nativeFetch,
   nativeFetchLimited,
   nativeFileInfo,
@@ -47,6 +48,8 @@ const fake = vi.hoisted(() => ({
   installs: [] as unknown[],
   opened: [] as string[],
   openedReleases: [] as string[],
+  releaseInstalls: [] as { sha256: string; certSha256: string; size: number; versionCode: number }[],
+  releaseError: null as null | Error,
   appInfo: {
     packageName: 'io.github.monicariverawork.reelforge',
     versionCode: 123,
@@ -84,6 +87,10 @@ vi.mock('@capacitor/core', async (importOriginal) => ({
     appInfo: async () => fake.appInfo,
     openRelease: async ({ url }: { url: string }) => {
       fake.openedReleases.push(url);
+    },
+    installRelease: async (metadata: { sha256: string; certSha256: string; size: number; versionCode: number }) => {
+      fake.releaseInstalls.push(metadata);
+      if (fake.releaseError) throw fake.releaseError;
     },
     otherInstalls: async () => ({ installs: fake.installs }),
     openInstall: async ({ package: name }: { package: string }) => {
@@ -306,17 +313,38 @@ describe('sharing a file from the Android app', () => {
       expect(fake.opened).toEqual(['io.github.ghuumiruma.reelforge']);
     });
 
-    it('reads the real Android package version and opens only this repository release URLs', async () => {
+    it('reads the real Android package version and opens only the release page', async () => {
       await expect(nativeAppInfo()).resolves.toEqual(fake.appInfo);
-      const url = 'https://github.com/ghuumi/reelforge/releases/download/android-latest/ReelForge.apk';
+      const url = 'https://github.com/ghuumi/reelforge/releases/tag/android-latest';
       await expect(openNativeRelease(url)).resolves.toBeUndefined();
       expect(fake.openedReleases).toEqual([url]);
+      await expect(openNativeRelease('https://github.com/ghuumi/reelforge/releases/download/android-latest/ReelForge.apk'))
+        .rejects.toThrow(/not part of/);
       await expect(openNativeRelease('https://github.com/ghuumi/other/releases/download/ReelForge.apk'))
         .rejects.toThrow(/not part of/);
       await expect(openNativeRelease('https://github.com.evil.test/ghuumi/reelforge/releases/tag/android-latest'))
         .rejects.toThrow(/not part of/);
       await expect(openNativeRelease(`${url}?download=1`)).rejects.toThrow(/not part of/);
       expect(fake.openedReleases).toEqual([url]);
+    });
+
+    it('passes only verification metadata to the installer and preserves native failures', async () => {
+      fake.releaseInstalls = [];
+      const release = {
+        sha256: 'a'.repeat(64), certSha256: 'b'.repeat(64), size: 1024, versionCode: 124,
+        downloadUrl: 'https://example.test/untrusted.apk',
+      };
+      await installNativeRelease(release);
+      expect(fake.releaseInstalls).toEqual([{
+        sha256: release.sha256, certSha256: release.certSha256, size: 1024, versionCode: 124,
+      }]);
+      const failure = Object.assign(new Error('Invalid APK'), { code: 'RELEASE_VALIDATION_FAILED' });
+      fake.releaseError = failure;
+      try {
+        await expect(installNativeRelease(release)).rejects.toBe(failure);
+      } finally {
+        fake.releaseError = null;
+      }
     });
 
     it('fails closed when the installed certificate is absent or malformed', async () => {
