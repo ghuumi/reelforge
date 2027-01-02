@@ -161,9 +161,11 @@ storage; `refreshSavedLook` rebuilds it after app updates.
 ### `useApp`
 
 `useApp` in `src/state/app.ts` intentionally holds only transient shell state:
-service-worker refresh readiness, the browser install prompt, and the update
-callback. Module-level install listeners preserve an event that occurs before
-Home mounts and clear it after installation.
+service-worker refresh readiness, the browser install prompt, the update
+callback, and validated Stable Android release-feed status. Module-level install
+listeners preserve an event that occurs before Home mounts and clear it after
+installation. Android release checks use actual package/version data and keep
+Experimental out of the Stable update path.
 
 ## Editor and project lifecycle
 
@@ -696,7 +698,7 @@ its folder.
 
 | File | Main exports and responsibilities |
 | --- | --- |
-| `state/app.ts` | `useApp`, install/update shell state, `BeforeInstallPromptEvent` |
+| `state/app.ts` | `useApp`, install/PWA/Android update shell state, `BeforeInstallPromptEvent` |
 | `state/editor/store.ts` | `useEditor`, `useTime`, `SheetId`, project history/selection/sheet/zoom/toast/task actions, `flushSave`, `selectedItem`, imperative `toast` |
 | `state/editor/runtime.ts` | `setEngine`, `getEngine`, `duration`, `seek`, `now`, `togglePlay`, `pause` |
 | `state/appearance/appearance.ts` | `Look`, style/corner definitions, look parsing/merging/serialization, accent contrast, token/CSS generation |

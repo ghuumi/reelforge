@@ -85,6 +85,14 @@ describe('APK version code and checksum', () => {
     expect(notes).toContain('Signing certificate SHA-256');
   });
 
+  it('publishes signed release metadata for the in-app Android update feed', () => {
+    expect(publish).toContain('--arg packageName "io.github.monicariverawork.reelforge"');
+    expect(publish).toContain('--arg fileName "ReelForge.apk"');
+    expect(publish).toContain('--arg certSha256 "$CERT_SHA256"');
+    expect(publish).toContain('> ReelForge.json');
+    expect(publish).toContain('gh release create android-latest ReelForge.apk ReelForge.json');
+  });
+
   it('rechecks the published Stable release before uploading to storage', () => {
     const storage = workflow.slice(workflow.indexOf('\n  storage:\n'));
     const read = storage.indexOf('gh api "repos/$GITHUB_REPOSITORY/releases/tags/android-latest"');

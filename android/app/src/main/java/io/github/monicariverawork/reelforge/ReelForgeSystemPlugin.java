@@ -1,8 +1,10 @@
 package io.github.monicariverawork.reelforge;
 
 import android.content.Intent;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.net.Uri;
+import android.os.Build;
 import android.provider.Settings;
 import android.app.Activity;
 import androidx.activity.result.ActivityResult;
@@ -31,6 +33,25 @@ public final class ReelForgeSystemPlugin extends Plugin {
             if (known.equals(packageName)) return getContext().getPackageManager().getLaunchIntentForPackage(packageName);
         }
         return null;
+    }
+
+    @PluginMethod
+    public void appInfo(PluginCall call) {
+        try {
+            PackageManager manager = getContext().getPackageManager();
+            String packageName = getContext().getPackageName();
+            PackageInfo info = manager.getPackageInfo(packageName, 0);
+            long versionCode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                ? info.getLongVersionCode()
+                : info.versionCode;
+            JSObject data = new JSObject();
+            data.put("packageName", packageName);
+            data.put("versionCode", versionCode);
+            data.put("versionName", info.versionName == null ? "" : info.versionName);
+            call.resolve(data);
+        } catch (PackageManager.NameNotFoundException error) {
+            call.reject("Could not read the installed Reelly? version.", error);
+        }
     }
 
     @PluginMethod
@@ -96,6 +117,30 @@ public final class ReelForgeSystemPlugin extends Plugin {
             call.resolve();
         } catch (android.content.ActivityNotFoundException | SecurityException error) {
             call.reject("Could not open Android app settings.", error);
+        }
+    }
+
+    @PluginMethod
+    public void openRelease(PluginCall call) {
+        String value = call.getString("url");
+        Uri uri = value == null ? Uri.EMPTY : Uri.parse(value);
+        String path = uri.getPath();
+        if (
+            !"https".equals(uri.getScheme()) ||
+            !"github.com".equals(uri.getHost()) ||
+            uri.getPort() != -1 ||
+            uri.getUserInfo() != null ||
+            path == null ||
+            !path.startsWith("/ghuumi/reelforge/releases/")
+        ) {
+            call.reject("That URL is not a Reelly? release.");
+            return;
+        }
+        try {
+            getActivity().startActivity(new Intent(Intent.ACTION_VIEW, uri));
+            call.resolve();
+        } catch (android.content.ActivityNotFoundException | SecurityException error) {
+            call.reject("Could not open the Reelly? release.", error);
         }
     }
 

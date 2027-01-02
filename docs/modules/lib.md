@@ -25,6 +25,7 @@ describes how those contracts cooperate.
 | Media | `media.ts`, `library/library.ts` | Probe/import bytes, cache decoded resources, generate thumbnails/waveforms, capture frames and expose saved clips as project assets |
 | Text/appearance | `editor/text.ts`, `effects/filters.ts`, `effects/color.ts`, `effects/background.ts` | Shared typography rasterization, presets/effects, WCAG color math and background-removal migration |
 | Device/browser glue | `platform/device.ts`, `platform/native.ts`, `platform/haptics.ts`, `navigation/overlay.ts`, `navigation/back.ts` | File/share/filesystem, keyboard and wake-lock behavior, Capacitor networking, tactile feedback and modal history |
+| Release updates | `updates/releaseFeed.ts` | Validated Stable Android release metadata, throttled package-aware checks and safe APK handoff |
 | External media adapters | `youtube.ts`, `navigation/route.ts` | Search YouTube metadata and expose hash routes (home, Studio, editor, camera, cloud files, and the Newsroom, which only Reelly? Experimental has) |
 | General utilities | `shared/util.ts`, `shared/abort.ts`, `shared/bytes.ts`, `shared/errors.ts`, `shared/format.ts` | IDs, math/easing, clocks, formatting, platform detection, local saves and safe names; plus the one shared way to cancel, encode bytes, read an error message and format percents and plurals |
 

@@ -4,6 +4,31 @@
  */
 import { create } from 'zustand';
 
+/** Validated metadata for the public Stable Android release. */
+export interface AndroidReleaseInfo {
+  versionCode: number;
+  versionName: string;
+  builtAt: string;
+  commit: string;
+  size: number;
+  sha256: string;
+  certSha256: string;
+  downloadUrl: string;
+  releaseUrl: string;
+}
+
+export type AndroidUpdateStatus = 'unsupported' | 'idle' | 'checking' | 'available' | 'current' | 'error';
+
+/** Transient state for the Stable APK release feed. */
+export interface AndroidUpdateState {
+  supported: boolean;
+  status: AndroidUpdateStatus;
+  installedVersionCode: number | null;
+  installedVersionName: string | null;
+  latestRelease: AndroidReleaseInfo | null;
+  checkedAt: number | null;
+}
+
 /** Browser install prompt retained until the Home screen can present a custom action. */
 export interface BeforeInstallPromptEvent extends Event {
   /** Opens the browser's installation UI; it must be called from a user gesture. */
@@ -18,6 +43,7 @@ interface AppState {
   /** Android/desktop Chrome install prompt, captured for a custom Install button */
   installEvent: BeforeInstallPromptEvent | null;
   updateSW: ((reload?: boolean) => Promise<void>) | null;
+  androidUpdate: AndroidUpdateState;
 }
 
 /** Global read/write bridge for service-worker updates and PWA installation events. */
@@ -25,6 +51,14 @@ export const useApp = create<AppState>()(() => ({
   needRefresh: false,
   installEvent: null,
   updateSW: null,
+  androidUpdate: {
+    supported: false,
+    status: 'unsupported',
+    installedVersionCode: null,
+    installedVersionName: null,
+    latestRelease: null,
+    checkedAt: null,
+  },
 }));
 
 /*

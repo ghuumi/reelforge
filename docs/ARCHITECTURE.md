@@ -409,6 +409,13 @@ instead use runtime caches. Browser builds ask before applying a waiting service
 worker update. Capacitor builds do not register that worker because APK updates
 replace the packaged web bundle.
 
+Stable Android additionally reads `ReelForge.json` from the public
+`android-latest` release at launch, after returning to the foreground and on a
+six-hour timer. It validates the package, version, and digests, compares the
+release with Android's installed version code, and only offers the same
+repository's signed APK. Experimental is identified by its separate package and
+never receives Stable release prompts.
+
 Android's `MainActivity` is a `BridgeActivity` with no separate native editor. The
 origin, package ID and app build variants are treated as persistence invariants:
 changing the origin would isolate old IndexedDB data, and changing the package
@@ -418,8 +425,10 @@ retired background downloader's jobs and remove their files and preferences.
 
 ## Privacy and failure boundaries
 
-Media remains local. Network access is limited to app/model resources, YouTube
-search/details, and explicit cloud transfers chosen by the user. Captions and automatic subject
+Media remains local. Network access is limited to app/model resources, the
+public Stable Android release metadata, YouTube search/details, and explicit
+cloud transfers chosen by the user. The release check sends no project data.
+Captions and automatic subject
 cutouts download model files but process the creator's frames locally. On the camera
 screen the camera and microphone are in use only while it is open, and frames, sound
 and takes stay on the device, as do the Newsroom's scripts and takes. Listing and

@@ -310,6 +310,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CERT_SHA256: ${{ steps.signature.outputs.cert }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
           # GitHub counts downloads per release, and this release is replaced on every push, so the new
@@ -338,6 +339,20 @@ jobs:
           fi
           grep -Eqx '<!-- rf-banked-downloads:[0-9]+ -->' <<< "$marker" || marker=""
           sha256="$(sha256sum ReelForge.apk | cut -d ' ' -f 1)"
+          size="$(stat -c %s ReelForge.apk)"
+          jq -n \
+            --arg packageName "io.github.monicariverawork.reelforge" \
+            --argjson versionCode "$APP_VERSION_CODE" \
+            --arg versionName "1.$APP_VERSION_CODE" \
+            --arg fileName "ReelForge.apk" \
+            --arg commit "$GITHUB_SHA" \
+            --arg builtAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --argjson size "$size" \
+            --arg sha256 "$sha256" \
+            --arg certSha256 "$CERT_SHA256" \
+            --arg runUrl "$RUN_URL" \
+            '{packageName: $packageName, versionCode: $versionCode, versionName: $versionName, fileName: $fileName, commit: $commit, builtAt: $builtAt, size: $size, sha256: $sha256, certSha256: $certSha256, runUrl: $runUrl}' \
+            > ReelForge.json
           {
             echo "Open this page on your Android phone and tap **ReelForge.apk** to download it, then open the file to install. Android asks you to allow installing apps from your browser the first time. Built from ${{ github.sha }}."
             echo
@@ -350,7 +365,7 @@ jobs:
             fi
           } > "$RUNNER_TEMP/release-notes.md"
           gh release delete android-latest --yes --cleanup-tag || true
-          gh release create android-latest ReelForge.apk \
+          gh release create android-latest ReelForge.apk ReelForge.json \
             --title "Latest Android app (build $APP_VERSION_CODE)" \
             --target "${{ github.sha }}" \
             --notes-file "$RUNNER_TEMP/release-notes.md"

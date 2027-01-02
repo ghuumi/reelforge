@@ -5,8 +5,10 @@ import {
   NATIVE_MAX_RANGE_BYTES,
   nativeLibraryDirectoryForMode,
   nativeLegacyRecoveryPackage,
+  nativeAppInfo,
   nativeOtherInstalls,
   openNativeInstall,
+  openNativeRelease,
   nativeFetch,
   nativeFetchLimited,
   nativeFileInfo,
@@ -44,6 +46,12 @@ const fake = vi.hoisted(() => ({
   available: 10 * 1024 * 1024,
   installs: [] as unknown[],
   opened: [] as string[],
+  openedReleases: [] as string[],
+  appInfo: {
+    packageName: 'io.github.monicariverawork.reelforge',
+    versionCode: 123,
+    versionName: '1.123',
+  } as { packageName: unknown; versionCode: unknown; versionName: unknown },
   requests: [] as { url: string; headers: Record<string, string>; method?: string; data?: unknown; dataType?: string; disableRedirects?: boolean }[],
   limitedRequests: [] as { url: string; headers: Record<string, string>; maxBytes: number }[],
   limitedReply: null as null | { status: number; headers: Record<string, string>; url: string; data: string; tooLarge: boolean },
@@ -72,6 +80,10 @@ vi.mock('@capacitor/core', async (importOriginal) => ({
       return { data: btoa('wide') };
     },
     storageInfo: async () => ({ available: fake.available }),
+    appInfo: async () => fake.appInfo,
+    openRelease: async ({ url }: { url: string }) => {
+      fake.openedReleases.push(url);
+    },
     otherInstalls: async () => ({ installs: fake.installs }),
     openInstall: async ({ package: name }: { package: string }) => {
       fake.opened.push(name);
@@ -291,6 +303,18 @@ describe('sharing a file from the Android app', () => {
       ]);
       await expect(openNativeInstall('io.github.ghuumiruma.reelforge')).resolves.toBe(true);
       expect(fake.opened).toEqual(['io.github.ghuumiruma.reelforge']);
+    });
+
+    it('reads the real Android package version and opens only this repository release URLs', async () => {
+      await expect(nativeAppInfo()).resolves.toEqual(fake.appInfo);
+      const url = 'https://github.com/ghuumi/reelforge/releases/download/android-latest/ReelForge.apk';
+      await expect(openNativeRelease(url)).resolves.toBeUndefined();
+      expect(fake.openedReleases).toEqual([url]);
+      await expect(openNativeRelease('https://github.com/ghuumi/other/releases/download/ReelForge.apk'))
+        .rejects.toThrow(/not part of/);
+      await expect(openNativeRelease('https://github.com.evil.test/ghuumi/reelforge/releases/tag/android-latest'))
+        .rejects.toThrow(/not part of/);
+      expect(fake.openedReleases).toEqual([url]);
     });
   });
 

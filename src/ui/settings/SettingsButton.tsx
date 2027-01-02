@@ -1,4 +1,4 @@
-import { ChevronRight, CloudUpload, DatabaseBackup, HardDrive, Palette, Settings as SettingsIcon, ShieldCheck, TriangleAlert } from 'lucide-react';
+import { ChevronRight, CloudUpload, DatabaseBackup, Download, HardDrive, Palette, Settings as SettingsIcon, ShieldCheck, TriangleAlert } from 'lucide-react';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { afterClosing } from '../../lib/navigation/back';
@@ -20,11 +20,13 @@ import { cloudConnectionRevision, readCloudConnection, subscribeCloudConnection 
 import { readLibraryConnection } from '../../lib/cloud/storage/cloudLibrary';
 import { requestPersistence, storageInfo } from '../../lib/db';
 import { isNative, openNativeAppSettings } from '../../lib/platform/native';
+import { checkForAndroidReleaseUpdate, isAndroidReleaseNewer, openAndroidReleaseDownload } from '../../lib/updates/releaseFeed';
 import { openCloud } from '../../lib/navigation/route';
 import { ago, formatBytes } from '../../lib/shared/util';
 import { STYLES } from '../../state/appearance/appearance';
 import { useTheme } from '../../state/appearance/theme';
 import { toast } from '../../state/editor/store';
+import { useApp, type AndroidUpdateState } from '../../state/app';
 import { readAppWarningPreference, saveAppWarningPreference, subscribeAppWarnings } from '../../state/appWarnings';
 import { AppearanceSheet } from './AppearanceSheet';
 import { BackupSheet } from './BackupSheet';
@@ -37,6 +39,47 @@ type Storage = Awaited<ReturnType<typeof storageInfo>>;
 interface SettingsButtonProps {
   onRestored: () => void;
   onBackedUp: () => void;
+}
+
+/** Gives Stable Android a manual feed check and a direct action for an available APK. */
+export function AndroidUpdateRow({ update }: { update: AndroidUpdateState }) {
+  const release = update.latestRelease;
+  const available =
+    release !== null &&
+    update.installedVersionCode !== null &&
+    isAndroidReleaseNewer(release, update.installedVersionCode);
+  if (!update.supported) return null;
+  const handleUpdate = () => {
+    if (available && release) {
+      void openAndroidReleaseDownload(release).catch((error: unknown) => {
+        console.error('Could not open Android release download', error);
+        toast('Could not open the update download. Please try again.', 'error');
+      });
+    } else {
+      void checkForAndroidReleaseUpdate(true);
+    }
+  };
+  const detail = available && release
+    ? `Version ${release.versionName} is ready · tap to download`
+    : update.status === 'checking'
+      ? 'Checking the latest public release…'
+      : update.status === 'error'
+        ? 'Could not check automatically · tap to retry'
+        : update.status === 'current'
+          ? `Up to date · checked ${ago(update.checkedAt ?? Date.now())}`
+          : `Current version ${update.installedVersionName ?? 'unknown'}`;
+  return (
+    <button className="settings-row" onClick={handleUpdate} disabled={update.status === 'checking'}>
+      <span className="settings-row-icon" aria-hidden>
+        <Download size={21} />
+      </span>
+      <span className="settings-row-copy">
+        <b>App updates</b>
+        <small>{detail}</small>
+      </span>
+      <ChevronRight size={20} aria-hidden />
+    </button>
+  );
 }
 
 /** Opens the home screen's app-wide preferences and storage workflows. */
@@ -120,6 +163,7 @@ export function SettingsSheet({ onClose, onStorage, onAppearance, onBackup }: Se
   );
   const showAppWarnings = warningPreference !== 'hide';
   const persistSupported = typeof navigator !== 'undefined' && typeof navigator.storage?.persist === 'function';
+  const androidUpdate = useApp((s) => s.androidUpdate);
 
   useEffect(() => {
     let live = true;
@@ -231,6 +275,7 @@ export function SettingsSheet({ onClose, onStorage, onAppearance, onBackup }: Se
       <section className="settings-section" aria-label="App settings">
         <h3 className="settings-section-title">App</h3>
         <div className="settings-list">
+          <AndroidUpdateRow update={androidUpdate} />
           {isNative() && (
             <button className="settings-row" onClick={openPermissions}>
               <span className="settings-row-icon" aria-hidden>

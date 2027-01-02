@@ -35,7 +35,11 @@ as plain legal documents instead of being rewritten to `index.html`.
 - browser builds poll an installed worker registration hourly.
 
 Capacitor builds intentionally skip service-worker registration. Their web files
-are packaged into the APK and updated with the APK itself.
+are packaged into the APK and updated with the APK itself. Stable Android instead
+checks the public `android-latest` release's `ReelForge.json`, throttled to six
+hours and cached locally, and opens the matching APK in Android's browser. It
+reads Android PackageManager rather than inferring the installed version from the
+web build, so Experimental never receives a Stable update prompt.
 
 ## TypeScript
 
@@ -224,7 +228,8 @@ must be checked against the deployed broker after operator setup.
 3. assemble the release APK;
 4. inspect the finished APK's signer with `apksigner`;
 5. upload the APK as a workflow artifact;
-6. on `main`, replace the `android-latest` release; and
+6. on `main`, replace the `android-latest` release with the APK and validated
+   `ReelForge.json` metadata used by the in-app update feed; and
 7. on `main`, upload the APK and its JSON details to the private Azure Blob
    container used for Experimental (`storage` job, `experimental` environment),
    as `ReelForge-1.<run>.apk`/`.json` plus the fixed `ReelForge.apk` and
@@ -233,8 +238,9 @@ must be checked against the deployed broker after operator setup.
 APK version code/name come from the Actions run number. Public releases require the
 permanent signing key because Android's package updater accepts only the same
 certificate. A fingerprint check reads the final package instead of trusting the
-input keystore. Forks can create a one-off key for testing, but that APK cannot
-update an installed Reelly? copy.
+input keystore. The same APK and signing-certificate SHA-256 values are recorded in
+the release metadata. Forks can create a one-off key for testing, but that APK
+cannot update an installed Reelly? copy.
 
 Every Android workflow run also runs `upgrade-e2e` on a real emulator. It builds
 the current candidate and the legacy commit

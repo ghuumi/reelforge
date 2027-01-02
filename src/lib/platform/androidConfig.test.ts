@@ -125,6 +125,9 @@ describe('Android data origin', () => {
     expect(activity).toContain('triggerWindowJSEvent("reelforgeBack")');
     expect(system).toContain('Settings.ACTION_APPLICATION_DETAILS_SETTINGS');
     expect(system).toContain('getContext().getPackageName()');
+    expect(system).toContain('info.getLongVersionCode()');
+    expect(system).toContain('Intent.ACTION_VIEW');
+    expect(system).toContain('"/ghuumi/reelforge/releases/"');
   });
 
   it('owns native screen recording through a foreground MediaProjection service', () => {
