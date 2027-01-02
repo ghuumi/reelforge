@@ -1,17 +1,18 @@
 # Reelly? download stats
 
-**152 downloads** of the Android app so far.
+**153 downloads** of the Android app so far.
 
 | Yesterday | Last 7 days | Last 30 days |
 | ---: | ---: | ---: |
-| 0 | 8 | 94 |
+| 1 | 6 | 89 |
 
-Counting since Thu 12 Nov 2026. Updated Fri 1 Jan 2027 at 06:45 UTC. Days run from midnight to midnight UTC. Each finished week is also posted as an [issue](https://github.com/ghuumi/reelforge/issues?q=label%3Adownload-report).
+Counting since Thu 12 Nov 2026. Updated Sat 2 Jan 2027 at 06:01 UTC. Days run from midnight to midnight UTC. Each finished week is also posted as an [issue](https://github.com/ghuumi/reelforge/issues?q=label%3Adownload-report).
 
 ## Last 30 days
 
 | Day | Downloads | |
 | --- | ---: | --- |
+| Fri 1 Jan | 1 | ██ |
 | Thu 31 Dec | 0 |  |
 | Wed 30 Dec | 2 | ████ |
 | Tue 29 Dec | 2 | ████ |
@@ -41,7 +42,6 @@ Counting since Thu 12 Nov 2026. Updated Fri 1 Jan 2027 at 06:45 UTC. Days run fr
 | Sat 5 Dec | 2 | ████ |
 | Fri 4 Dec | 5 | ███████████ |
 | Thu 3 Dec | 0 |  |
-| Wed 2 Dec | 6 | █████████████ |
 
 ## Week by week
 
